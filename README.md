@@ -2,6 +2,11 @@
 
 ClipHive turns livestream moments into captioned vertical clips. Trend Intelligence includes a fixture-tested YouTube adapter and manual TikTok CSV import. The YouTube collector is disabled by default pending explicit written approval for cross-channel aggregation and API-derived metrics; the usable default is manual-only.
 
+Technical references:
+
+- [Architecture and system reference](docs/ARCHITECTURE.md)
+- [Cost model](docs/COSTS.md)
+
 ## Run locally
 
 Backend (Python 3.11+):
@@ -16,6 +21,14 @@ uvicorn app.main:app --reload --port 8000
 ```
 
 Set a strong `JWT_SECRET`. `YOUTUBE_API_KEY` is optional; without it the app starts, AI-pack falls back offline, and the trends screen reports that YouTube is not configured. Add `OPENAI_API_KEY` only if you want model-written clip packaging. API keys stay in the backend environment.
+
+ffmpeg comes bundled (imageio-ffmpeg), so imports and studio cuts work with nothing else installed. **Editor exports** also need Node.js 22+ (`npx`) and `ffprobe`, which the bundled ffmpeg doesn't include; without them every export fails, and the API says so at startup ("Editor exports won't work: …"). On Windows, from `backend/`:
+
+```bash
+python scripts/get_ffprobe.py   # downloads the official gyan.dev build (~120 MB, checksum-verified), keeps only ffprobe.exe in backend/bin/
+```
+
+Or install FFmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, `apt install ffmpeg`), or point `FFPROBE_PATH` at an ffprobe binary. The server setup (`deploy/oracle`) installs all of this.
 
 Frontend:
 
