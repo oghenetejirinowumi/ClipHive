@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { AuroraBackground, FeatureCloud, HalftoneHorizon, RevealOnScroll, RuleWall, SkyBackground, Tape } from "@/components/effects";
 import { BeeSwarm, HoneycombLattice } from "@/components/hive";
-import { FanOut } from "@/components/marketing/FanOut";
+import { FlightBoard } from "@/components/marketing/FlightBoard";
 import { StyleShowcase } from "@/components/marketing/StyleShowcase";
 import {
   Button,
@@ -153,7 +153,7 @@ export default function LandingPage() {
         </RevealOnScroll>
       </div>
 
-      {/* Every platform, one hub: a halftone planet, then every source fanning out to every destination. */}
+      {/* Every platform, one hub: a halftone planet, then the hub's flight board (streams in, clips out). */}
       <section className="overflow-hidden border-y border-line">
         <div className={`${COLUMN} pt-24 text-center lg:pt-32`}>
           <h2 className="font-display text-5xl font-semibold tracking-tight text-ink lg:text-7xl">
@@ -164,7 +164,7 @@ export default function LandingPage() {
         </div>
         <HalftoneHorizon className="mt-10 h-[22rem] w-full lg:mt-14 lg:h-[28rem]" />
         <div className={`${COLUMN} pb-24 lg:pb-32`}>
-          <FanOut />
+          <FlightBoard />
         </div>
       </section>
 

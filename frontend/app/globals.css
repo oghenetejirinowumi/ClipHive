@@ -406,12 +406,38 @@
   .eclipse-shockwave { display: none; }
 }
 
-/* ---------- Fan-out flow lines (components/marketing/FanOut.tsx) ---------- */
-.fx-flow-base {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 1.5;
+/* ---------- Flight board (components/marketing/FlightBoard.tsx) ---------- */
+/* Split-flap: an element keyed on its text drops in from the top whenever the text changes.
+   Set display with a utility (inline-block / block): transforms don't apply to inline boxes. */
+.flap-in {
+  transform-origin: 50% 0;
+  animation: flap-in 0.45s cubic-bezier(0.2, 0.7, 0.3, 1) var(--flap-delay, 0ms) both;
 }
+/* The tile's seam: a hairline across the middle, behind the text. */
+.flap-tile {
+  position: relative;
+  isolation: isolate;
+}
+.flap-tile::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  height: 1px;
+  z-index: -1;
+  background: var(--line);
+}
+@keyframes flap-in {
+  from { transform: perspective(28rem) rotateX(-88deg); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+/* Offscreen or reduced motion: no flipping. Coming back into view replays the cascade. */
+[data-fx-paused] .flap-in { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .flap-in { animation: none; }
+}
+
+/* ---------- Flowing pulse along a path (components/hive/ColonyFlight.tsx) ---------- */
 .fx-flow-pulse {
   fill: none;
   stroke: var(--brand);

@@ -16,6 +16,8 @@ type Agent = {
   speed: number;
   phase: number;
   facing: 1 | -1;
+  /** Which side of the pointer the curious bee hovers on: -1 left, 1 right. */
+  side: 1 | -1;
 };
 
 type Mark = { id: number; x: number; y: number };
@@ -74,7 +76,7 @@ export function BeeSwarm({
       agentsRef.current = Array.from({ length: n }, (_, i) => {
         const p = randomPoint();
         const t = randomPoint();
-        return { x: p.x, y: p.y, vx: 0, vy: 0, tx: t.x, ty: t.y, retarget: rand(1.5, 4), speed: rand(70, 120), phase: i * 1.7, facing: 1 as const };
+        return { x: p.x, y: p.y, vx: 0, vy: 0, tx: t.x, ty: t.y, retarget: rand(1.5, 4), speed: rand(70, 120), phase: i * 1.7, facing: 1 as const, side: -1 as const };
       });
     }
     const agents = agentsRef.current;
@@ -125,6 +127,7 @@ export function BeeSwarm({
         let tx = a.tx;
         let ty = a.ty;
         let speed = a.speed;
+        let following = false;
         if (call) {
           // Circle the called spot in a loose figure-eight, each bee on its own lap.
           const ang = t * 2.4 + i * ((Math.PI * 2) / agents.length);
@@ -132,9 +135,15 @@ export function BeeSwarm({
           ty = call.y + Math.sin(ang * 2) * 22;
           speed = a.speed * 2.2;
         } else if (i === 0 && pointer) {
-          tx = pointer.x - 36 * a.facing;
+          // Hover just beside the pointer, on the side the bee is already on. The side only switches
+          // once the bee is well past the pointer. (It used to follow the way the bee faced, so the
+          // spot jumped across every time the bee turned and it circled the pointer forever.)
+          if (a.x < pointer.x - 60) a.side = -1;
+          else if (a.x > pointer.x + 60) a.side = 1;
+          tx = pointer.x + 36 * a.side;
           ty = pointer.y - 18;
           speed = a.speed * 1.4;
+          following = true;
         } else {
           a.retarget -= dt;
           const dx = a.tx - a.x;
@@ -151,17 +160,22 @@ export function BeeSwarm({
         const dx = tx - a.x;
         const dy = ty - a.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const wobble = Math.sin(t * 7 + a.phase) * 40;
-        const desiredX = (dx / dist) * speed - (dy / dist) * wobble * 0.5;
-        const desiredY = (dy / dist) * speed + (dx / dist) * wobble * 0.5 + Math.cos(t * 5 + a.phase) * 18;
+        // Following the pointer, ease off on arrival so the bee settles into a hover. At full speed
+        // it overshoots the spot on every pass and orbits it.
+        const ease = following ? Math.min(1, dist / 90) : 1;
+        const wobble = Math.sin(t * 7 + a.phase) * 40 * ease;
+        const desiredX = (dx / dist) * speed * ease - (dy / dist) * wobble * 0.5;
+        const desiredY = (dy / dist) * speed * ease + (dx / dist) * wobble * 0.5 + Math.cos(t * 5 + a.phase) * 18 * ease;
         const steer = call ? 4 : 2.2;
         a.vx += (desiredX - a.vx) * Math.min(1, steer * dt);
         a.vy += (desiredY - a.vy) * Math.min(1, steer * dt);
         a.x = Math.min(w + 40, Math.max(-40, a.x + a.vx * dt));
         a.y = Math.min(h + 40, Math.max(-40, a.y + a.vy * dt));
 
-        // Only turn around on a clear change of direction, so bees don't flicker left/right.
-        if (a.vx > 12) a.facing = 1;
+        // Hovering by the pointer, face it. Otherwise only turn around on a clear change of
+        // direction, so bees don't flicker left/right.
+        if (following && dist < 48) a.facing = a.side === 1 ? -1 : 1;
+        else if (a.vx > 12) a.facing = 1;
         else if (a.vx < -12) a.facing = -1;
         const tilt = Math.max(-28, Math.min(28, (Math.atan2(a.vy, Math.abs(a.vx) + 1) * 180) / Math.PI)) * 0.7;
 
