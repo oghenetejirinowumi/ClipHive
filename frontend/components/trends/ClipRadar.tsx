@@ -330,7 +330,7 @@ export function ClipRadar() {
                   {[
                     ["Typical length", ins.median_duration_s ? `${ins.median_duration_s}s` : "—"],
                     ["Under a minute", ins.under_60s_pct !== null ? `${ins.under_60s_pct}%` : "—"],
-                    ["Title length", ins.median_title_words ? `${ins.median_title_words} words` : "—"],
+                    ["Title length", ins.median_title_words ? `${ins.median_title_words} ${ins.median_title_words === 1 ? "word" : "words"}` : "—"],
                     ["Titles in caps", `${ins.caps_title_pct}%`],
                   ].map(([label, value]) => (
                     <Panel key={label} padding="sm">
@@ -370,7 +370,7 @@ export function ClipRadar() {
                           )}
                         </div>
                         <p className="text-base text-ink-muted">
-                          {t.clip_count > 0 ? `${t.clip_count} top clips · ${compact(t.clip_views)} views today` : "No top clips yet"}
+                          {t.clip_count > 0 ? `${t.clip_count} top ${t.clip_count === 1 ? "clip" : "clips"} · ${compact(t.clip_views)} views today` : "No top clips yet"}
                           {t.live_viewers > 0 && ` · ${compact(t.live_viewers)} watching live`}
                         </p>
                         <div className="h-1.5 overflow-hidden rounded-full bg-surface-sunken" aria-hidden>

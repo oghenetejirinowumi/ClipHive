@@ -726,8 +726,9 @@ def apply_context_to_clip(
     if style:
         clip.caption_style_id = style.id
 
-    # Persist context JSON
-    clip.context_json = context.model_dump()
+    # Merge, don't replace: context_json also holds the clip's edit settings (speed, volume,
+    # color_filter, caption_position_y) and a chosen thumbnail, which a re-caption must keep.
+    clip.context_json = {**(clip.context_json or {}), **context.model_dump()}
     db.commit()
     db.refresh(clip)
     return clip

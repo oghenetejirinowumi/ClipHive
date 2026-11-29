@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     ffmpeg_path: str = (
         ""  # empty = system ffmpeg on PATH, else the bundled imageio-ffmpeg binary
     )
+    # Editor exports (HyperFrames) also need ffprobe, which the bundled ffmpeg doesn't include.
+    # Empty = ffprobe on PATH, next to the ffmpeg in use, or in backend/bin/
+    # (on Windows, `python scripts/get_ffprobe.py` puts one there).
+    ffprobe_path: str = ""
     storage_dir: str = "storage"  # served at /storage by app.main
     # Finished media (clips, thumbnails, exports) on S3 or any S3-compatible store (Cloudflare R2,
     # Backblaze B2, MinIO). Empty bucket = local disk only. See app/core/object_store.py.

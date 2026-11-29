@@ -121,6 +121,11 @@ def pick_highlights(
 
     try:
         if words is None:
+            # Same limit as the Producer's full transcript: hours of audio take minutes and blow
+            # Groq's hourly audio quota, which isn't worth it to re-rank a few loud moments.
+            limit = settings.full_transcript_max_minutes * 60
+            if limit <= 0 or duration_s > limit:
+                raise ValueError(f"source is longer than FULL_TRANSCRIPT_MAX_MINUTES ({settings.full_transcript_max_minutes})")
             from app.services.transcribe.whisper_service import transcribe_with_groq
 
             words = transcribe_with_groq(path, max_seconds=duration_s)

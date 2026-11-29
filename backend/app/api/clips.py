@@ -35,6 +35,7 @@ from app.services.ai.viral_studio import generate_viral_metadata
 from app.services.caption.ass_generator import ASSGenerator
 from app.services.caption.burner import burn_subtitles
 from app.services.caption.fonts import FONTS_DIR
+from app.services.clip.clip_locks import clip_lock
 from app.services.transcribe.whisper_service import transcribe_video
 from app.services.trends.queries import match_clip_to_trends
 from app.services.trends.social_search import SocialSearchUnavailable, find_social_trends
@@ -86,11 +87,11 @@ def list_clips(user: Owner, status: ClipStatus | None = None, db: Session = Depe
 
 @router.get("/{clip_id}", response_model=ClipRead)
 def get_clip(clip_id: int, user: Owner, db: Session = Depends(get_db)):
-    """Returns a single clip by ID."""
+    """Returns a single clip by ID. (No transcribing here: a read must stay fast, and a failing
+    transcription would be retried on every view. GET /{id}/transcript does that work.)"""
     clip = db.query(Clip).filter(Clip.id == clip_id, Clip.user_id == user.id).first()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-    ensure_clip_transcript(clip, db)
     return clip
 
 
@@ -363,8 +364,11 @@ def process_clip_captioning(
     caption_mode: CaptionMode,
     position_y: int | None = None,
 ) -> bool:
-    """Worker routine to transcribe, AI package, and burn video for a clip. Returns False if it failed."""
-    with SessionLocal() as db:
+    """Worker routine to transcribe, AI package, and burn video for a clip. Returns False if it failed.
+
+    Holds the clip's lock: a just-cut studio clip may still be transcribing in the background,
+    and this waits for that transcript rather than making a second one."""
+    with clip_lock(clip_id), SessionLocal() as db:
         clip = db.query(Clip).filter(Clip.id == clip_id).first()
         style = db.query(CaptionStyle).filter(CaptionStyle.id == style_id).first()
         if not clip or not clip.raw_file_path:

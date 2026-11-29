@@ -18,7 +18,7 @@ from sqlalchemy import inspect, text
 
 from app.config import settings
 from app.core.daemon_pool import DaemonPool
-from app.core.media import public_path
+from app.core.media import ffmpeg_bin, ffprobe_bin, public_path
 from app.db import SessionLocal, column_ddl, engine
 from app.models import Clip, ClipStatus, EditorProject
 from app.schemas.editor import Timeline
@@ -120,11 +120,24 @@ def render_workers() -> int:
     return max(1, min(4, os.cpu_count() or 1, int((ram_gb - 1.5) / 0.5)))
 
 
-def _npx() -> str:
-    npx = shutil.which("npx")
-    if not npx:
-        raise RenderError("Exporting needs Node.js 22+ (npx) on the server.")
-    return npx
+def export_unavailable() -> str | None:
+    """Why exports can't run on this machine (logged at startup), or None if they can."""
+    if not shutil.which("npx"):
+        return "Node.js 22+ (npx) isn't installed; it runs the HyperFrames renderer."
+    if ffprobe_bin() is None:
+        return ("ffprobe isn't installed (the bundled ffmpeg doesn't include it). Windows: run "
+                "`python scripts/get_ffprobe.py` in backend/, or install FFmpeg. Linux: apt install ffmpeg.")
+    return None
+
+
+def _renderer_env() -> dict[str, str]:
+    """Point HyperFrames at the same ffmpeg the app uses, plus an ffprobe, instead of whatever
+    happens to be on PATH (the bundled ffmpeg has no ffprobe next to it)."""
+    env = {**os.environ, "HYPERFRAMES_FFMPEG_PATH": ffmpeg_bin()}
+    ffprobe = ffprobe_bin()
+    if ffprobe:
+        env["HYPERFRAMES_FFPROBE_PATH"] = ffprobe
+    return env
 
 
 def _render(project_id: int) -> None:
@@ -137,12 +150,15 @@ def _render(project_id: int) -> None:
 
     if not timeline.clips and not timeline.texts:
         raise RenderError("The timeline is empty.")
+    missing = export_unavailable()  # fail in a second, not after building the render folder
+    if missing:
+        raise RenderError(missing)
     base = project_dir(project_id)
     work = base / "render"
     build_render_folder(timeline, work, title)
     out = base / f"export_r{revision}.mp4"
 
-    cmd = [_npx(), "-y", f"hyperframes@{settings.hyperframes_version}", "render", str(work), "--output", str(out),
+    cmd = [shutil.which("npx") or "npx", "-y", f"hyperframes@{settings.hyperframes_version}", "render", str(work), "--output", str(out),
            "--quality", settings.editor_render_quality, "--fps", "30"]
     workers = render_workers()
     if workers > 1:
@@ -150,7 +166,8 @@ def _render(project_id: int) -> None:
         cmd += ["--workers", str(workers), "--no-low-memory-mode"]
     logger.info("Exporting editor project %s (%.1fs, %d workers)", project_id, timeline.duration, workers)
     tail: deque[str] = deque(maxlen=12)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                            env=_renderer_env())
     assert proc.stdout is not None
     last = -1
     for line in proc.stdout:

@@ -87,7 +87,7 @@ export function RecentProjects({ limit = 4 }: { limit?: number }) {
                 <p className="truncate font-display text-xl font-semibold tracking-tight text-ink">{projectTitle(job)}</p>
                 <p className="mt-1 text-base text-ink-muted">
                   {SOURCE_LABEL[job.source]} · {formatTime(job.duration_s)} ·{" "}
-                  {active ? job.detail || `${STEP_LABEL[job.status]} ${job.progress}%` : job.status === "done" ? `${job.clip_ids.length} clips` : "Failed"}
+                  {active ? job.detail || `${STEP_LABEL[job.status]} ${job.progress}%` : job.status === "done" ? `${job.clip_ids.length} ${job.clip_ids.length === 1 ? "clip" : "clips"}` : "Failed"}
                 </p>
                 {failed && job.error && <p className="mt-1 text-base text-danger">{friendly(job.error)}</p>}
               </div>

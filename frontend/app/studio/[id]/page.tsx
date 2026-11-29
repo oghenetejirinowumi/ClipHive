@@ -222,6 +222,8 @@ export default function StudioPage({ params }: { params: Promise<{ id: string }>
         }
       } else {
         setMessage({ tone: "success", text: `Clip created (${speed !== 1 ? `${speed}x speed, ` : ""}${colorFilter !== "none" ? `${colorFilter} filter` : "clean"}).` });
+        // Its AI title and transcript are written in the background after the cut; pick them up.
+        window.setTimeout(() => void load(), 10_000);
       }
       await load();
     } catch (err) {

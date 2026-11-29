@@ -7,6 +7,8 @@ venv/
 *.egg-info/
 media/
 storage/
+# ffprobe fetched by backend/scripts/get_ffprobe.py
+backend/bin/
 .next/
 node_modules/
 tests/fixtures/*_output.mp4

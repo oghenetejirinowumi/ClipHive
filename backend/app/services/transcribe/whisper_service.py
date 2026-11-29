@@ -242,9 +242,11 @@ def transcribe_with_groq(
     max_seconds: float | None = None,
 ) -> list[TranscriptWord]:
     """Transcribe with Groq-hosted Whisper. Word times are in the source file's timeline
-    (offset by `start_s` when only part of the file is sent)."""
-    import tempfile
+    (offset by `start_s` when only part of the file is sent).
 
+    Audio longer than GROQ_CHUNK_S goes in chunks: Groq rejects uploads over 25 MB (~1.7 h of
+    our 32 kbps speech audio), so long sources used to fail only after encoding and uploading."""
+    from app.core.media import MediaError, probe
     from app.services.ai.groq_client import groq_client
 
     client = groq_client(timeout_s=120)
@@ -253,8 +255,39 @@ def transcribe_with_groq(
     if not Path(file_path).exists():
         raise FileNotFoundError(f"Media file not found: {file_path}")
 
+    total = max_seconds
+    if not total:
+        try:
+            total = max(0.0, probe(Path(file_path))[0] - start_s)
+        except MediaError:  # unknown length: send it in one go and let Groq judge
+            total = 0.0
+    if not total or total <= GROQ_CHUNK_S:  # the common case: one request, as before
+        return _groq_chunk(client, file_path, start_s, max_seconds, language, vocabulary)
+    words: list[TranscriptWord] = []
+    offset = 0.0
+    while offset < total - 0.5:
+        length = min(GROQ_CHUNK_S, total - offset)
+        words += _groq_chunk(client, file_path, start_s + offset, length, language, vocabulary)
+        offset += length
+    return words
+
+
+GROQ_CHUNK_S = 60 * 60  # 32 kbps mono: ~14 MB per chunk, well under Groq's 25 MB upload cap
+
+
+def _groq_chunk(
+    client,
+    file_path: str | Path,
+    start_s: float,
+    seconds: float | None,
+    language: str | None,
+    vocabulary: Sequence[str],
+) -> list[TranscriptWord]:
+    """One Groq request for [start_s, start_s + seconds] of the file (to the end when None)."""
+    import tempfile
+
     with tempfile.TemporaryDirectory() as tmp:
-        audio = extract_speech_audio(file_path, Path(tmp) / "speech.mp3", start_s, max_seconds)
+        audio = extract_speech_audio(file_path, Path(tmp) / "speech.mp3", start_s, seconds)
         with open(audio, "rb") as f:
             resp = client.audio.transcriptions.create(
                 file=("speech.mp3", f),

@@ -46,6 +46,31 @@ AUDIO_PROBE_RETRIES = 2
 LONG_VOD_SECONDS = 4 * 3600
 PREVIEW = "bv*[height<=240][vcodec^=avc1]+ba[ext=m4a][abr<=72]/bv*[height<=240]+wa/w[height>=144]/w"
 STALL_SECONDS = 120
+# Twitch and Kick serve VODs as thousands of ~10 s HLS pieces. Fetching several at a time is what
+# makes a multi-hour audio track take minutes, not hours, and per-piece retries mean a connection
+# blip costs one piece instead of the whole download (which also resumes on retry). Missing pieces
+# fail the download rather than being skipped: a gap would shift every moment found after it.
+# Not for YouTube: its guard keeps request volume polite, and its streams aren't fragmented anyway.
+# 15 retries with _backoff waits ride out ~3 minutes of outage per piece. (More waits longer, and
+# a native download only notices a cancel between pieces, so deleting a project would lag.)
+FRAGMENT_OPTS = {"concurrent_fragment_downloads": 8, "fragment_retries": 15, "skip_unavailable_fragments": False}
+# ffmpeg-fetched ranges stall for good when the connection drops, so they're killed after 2
+# minutes without data. Native downloads retry with backoff on their own: give them longer.
+NATIVE_STALL_SECONDS = 600
+
+
+def _backoff(n: int) -> float:
+    """Seconds to wait before retry n (yt-dlp passes it as `n=`): 1, 2, 4, 8, then 15. Without it,
+    every retry of a piece fires within a second, so a 20-second blip used them all up."""
+    return min(2.0 ** n, 15.0)
+
+
+# Words in yt-dlp / urllib3 errors that mean the connection dropped, not that the video is bad.
+_NETWORK_WORDS = (
+    "timed out", "timeout", "getaddrinfo", "name resolution", "failed to resolve", "connection reset",
+    "connection aborted", "connection refused", "network is unreachable", "remote end closed",
+    "incompleteread", "max retries exceeded", "temporarily unavailable",
+)
 # Marks a probed info dict that needed browser cookies, so its downloads use them too.
 BROWSER_COOKIES_KEY = "_cliphive_browser_cookies"
 
@@ -59,6 +84,14 @@ class IngestError(RuntimeError):
 class Cancelled(IngestError):
     def __init__(self) -> None:
         super().__init__("Cancelled.")
+
+
+class NetworkError(IngestError):
+    """The connection dropped or the download stalled. Worth retrying: a native download resumes
+    from the last piece it got (pipeline retries these on its own before giving up)."""
+
+    def __init__(self) -> None:
+        super().__init__("Your internet connection dropped during the download. Try again and it picks up where it stopped.")
 
 
 def _is_bot_wall(text: str) -> bool:
@@ -225,9 +258,9 @@ def estimate_bytes(info: dict, seconds: float, *, video: bool) -> int:
 class _Watch:
     """Background watcher: progress from file growth, cancellation, and stall detection."""
 
-    def __init__(self, out_dir: Path, stem: str, expected: int, on_progress, cancel: threading.Event | None):
+    def __init__(self, out_dir: Path, stem: str, expected: int, on_progress, cancel: threading.Event | None, stall_s: float = STALL_SECONDS):
         self.out_dir, self.stem, self.expected = out_dir, stem, max(1, expected)
-        self.on_progress, self.cancel = on_progress, cancel
+        self.on_progress, self.cancel, self.stall_s = on_progress, cancel, stall_s
         self.reason: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -259,7 +292,7 @@ class _Watch:
                     self.on_progress(min(0.99, size / self.expected))
             if self.cancel is not None and self.cancel.is_set():
                 self.reason = "cancelled"
-            elif time.monotonic() - last_growth > STALL_SECONDS:
+            elif time.monotonic() - last_growth > self.stall_s:
                 self.reason = "stalled"
             if self.reason:
                 self._kill_ffmpeg()
@@ -293,7 +326,8 @@ def _fetch(
     cancel: threading.Event | None = None,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    watch = _Watch(out_dir, stem, expected_bytes, on_progress, cancel)
+    # Ranges are fetched by ffmpeg (no retries of its own); everything else natively, with retries.
+    watch = _Watch(out_dir, stem, expected_bytes, on_progress, cancel, STALL_SECONDS if sections else NATIVE_STALL_SECONDS)
 
     def hook(d: dict) -> None:
         watch.check()
@@ -304,6 +338,9 @@ def _fetch(
     info = copy.deepcopy(info)
     browser_cookies = bool(info.pop(BROWSER_COOKIES_KEY, False))
     opts = {**_base_opts(browser_cookies=browser_cookies), "outtmpl": str(out_dir / f"{stem}.%(ext)s"), "format": fmt, "merge_output_format": "mp4", "progress_hooks": [hook]}
+    opts["retry_sleep_functions"] = {"http": _backoff, "fragment": _backoff}
+    if not _is_youtube(info):
+        opts.update(FRAGMENT_OPTS)
     if sections:
         opts["download_ranges"] = download_range_func(None, sections)
         # Exact cuts re-encode the edges; without them a section starts at the previous keyframe.
@@ -317,11 +354,14 @@ def _fetch(
             # Reuse the probed info: no second extraction round-trip per download.
             result = ydl.process_ie_result(info, download=True)
     except DownloadError as err:
-        if watch.reason == "stalled":
-            raise IngestError("The download stalled (no data for 2 minutes). Check your connection and retry.") from err
         if watch.reason == "cancelled" or (cancel is not None and cancel.is_set()):
             raise Cancelled() from err
+        if watch.reason == "stalled":
+            raise NetworkError() from err
         youtube_guard.report(err)
+        if any(word in str(err).lower() for word in _NETWORK_WORDS):
+            logger.info("Download of %s hit a connection problem: %s", stem, err)
+            raise NetworkError() from err
         raise IngestError(_friendly(err)) from err
     if cancel is not None and cancel.is_set():
         raise Cancelled()
@@ -338,14 +378,19 @@ def _fetch(
 def fetch_audio(info: dict, out_dir: Path, seconds: float, **kw) -> Path:
     """Low-bitrate audio for finding moments.
 
-    Takes the whole track through yt-dlp's native (chunked) downloader: a 48 kbps track of a
-    multi-hour VOD is a few dozen MB, and native requests aren't throttled the way ffmpeg's
-    ranged requests are. Only very long VODs fall back to a ranged fetch of the first `seconds`.
+    Takes the whole track through yt-dlp's native downloader: pieces fetched in parallel (Twitch,
+    Kick), each retried, resumable after a failure, and not throttled the way ffmpeg's ranged
+    requests are. A ranged fetch goes through ffmpeg instead: one piece at a time, no retries, no
+    resume. So it's only used to take just the first `seconds` of a long VOD (MAX_IMPORT_MINUTES).
+    It used to be used for every VOD over 4 hours, even when `seconds` was the whole video: a
+    9 h 48 min Twitch VOD then got 13% of its audio in 38 minutes and died on the first blip.
     """
     duration = info.get("duration") or 0
-    if duration and duration > LONG_VOD_SECONDS:
+    if duration > LONG_VOD_SECONDS and seconds < duration - 1:
         return _fetch(info, out_dir, "audio", AUDIO, sections=[(0, seconds)], expected_bytes=estimate_bytes(info, seconds, video=False), **kw)
-    return _fetch(info, out_dir, "audio", ANALYSIS_AUDIO, expected_bytes=int(64 * 125 * (duration or seconds)), **kw)
+    # Progress when yt-dlp can't report a size: the smallest audio-only stream is what gets picked.
+    kbps = min((f.get("abr") for f in info.get("formats") or [] if f.get("vcodec") == "none" and f.get("abr")), default=64)
+    return _fetch(info, out_dir, "audio", ANALYSIS_AUDIO, expected_bytes=int(kbps * 125 * (duration or seconds)), **kw)
 
 
 def fetch_section(info: dict, out_dir: Path, stem: str, start_s: float, end_s: float, **kw) -> Path:

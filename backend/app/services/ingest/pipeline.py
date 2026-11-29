@@ -1,4 +1,4 @@
-"""Import jobs: one link or upload â†’ several clips.
+"""Import jobs: one link or upload → several clips.
 
 Runs on a small worker pool (settings.import_workers), never inside a request.
 
@@ -55,6 +55,7 @@ from app.services.clip.taste import user_taste
 from app.services.ingest.downloader import (
     Cancelled,
     IngestError,
+    NetworkError,
     fetch_audio,
     fetch_preview,
     fetch_section,
@@ -93,6 +94,38 @@ def audio_file(job_id: int) -> Path | None:
 def analysis_media(job: ImportJob) -> Path | None:
     """What to measure loudness on: the upload itself, or a link's downloaded audio."""
     return source_file(job.id) if job.source == ImportSource.UPLOAD else audio_file(job.id)
+
+
+def fresh_job_dir(job_id: int) -> None:
+    """Empty a new job's folder before its first file goes in (see drop_stale_files)."""
+    shutil.rmtree(job_dir(job_id), ignore_errors=True)
+
+
+def belongs_to_job(path: Path, created_at: datetime | None) -> bool:
+    """False for a file older than the job (left by an older project that had the same id)."""
+    if created_at is None:
+        return True
+    born = (created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)).timestamp() - 5
+    return path.stat().st_mtime >= born
+
+
+def drop_stale_files(job_id: int, created_at: datetime | None) -> None:
+    """Delete files in the job's folder that are older than the job itself.
+
+    SQLite reuses the ids of deleted rows, and _run deliberately reuses what's in the folder (audio,
+    HD sections, the studio's cached analysis.json) so a restart resumes. A leftover folder from an
+    older project with the same id would hand this job another video's audio or moments. Anything
+    older than the job can't be its own; its upload, partial downloads and earlier batches are newer.
+    Runs at the start of every run, so every way a project gets created is covered.
+    """
+    folder = job_dir(job_id)
+    if created_at is None or not folder.exists():
+        return
+    stale = [p for p in folder.rglob("*") if p.is_file() and not belongs_to_job(p, created_at)]
+    for path in stale:
+        path.unlink(missing_ok=True)
+    if stale:
+        logger.info("Import %s: removed %d files left by an older project with the same id", job_id, len(stale))
 
 
 def section_file(job_id: int, clip_id: int) -> Path:
@@ -137,8 +170,13 @@ def repair_clip_states() -> None:
                     clip.error = "Adding captions didn't work. Please try again."
                 clip.status = ClipStatus.READY
                 fixed += 1
-        if fixed:
+        # Live-recording clips were once titled "Stream Â· Clip 3" (a mis-encoded "·").
+        garbled = db.query(Clip).filter(Clip.title.like("%Â·%")).all()
+        for clip in garbled:
+            clip.title = clip.title.replace("Â·", "·")
+        if fixed or garbled:
             db.commit()
+        if fixed:
             logger.info("Marked %d finished clips ready", fixed)
 
 
@@ -231,6 +269,31 @@ def _update(job_id: int, **fields) -> None:
             db.commit()
 
 
+RESUME_ATTEMPTS = 3  # a dropped connection is retried this many times before the job fails
+RESUME_WAIT_S = 30
+
+
+def _resuming(job_id: int, what: str, fetch: Callable[[], Path]) -> Path:
+    """Run a download; if the connection drops, wait and run it again. Native downloads pick up
+    from the last piece they got, so a blip near the end of a 10-hour VOD costs seconds, not the
+    whole download (and nobody has to press Try again)."""
+    for attempt in range(1, RESUME_ATTEMPTS + 1):
+        try:
+            return fetch()
+        except NetworkError:
+            if attempt == RESUME_ATTEMPTS:
+                raise
+            logger.info("Import %s: connection dropped fetching %s; resuming in %ss (%d/%d)", job_id, what, RESUME_WAIT_S, attempt, RESUME_ATTEMPTS - 1)
+            _update(job_id, detail=f"Connection dropped. Resuming the {what} in {RESUME_WAIT_S}s")
+            event = _cancels.get(job_id)
+            if event is not None and event.wait(RESUME_WAIT_S):
+                raise Cancelled()
+            if event is None:
+                time.sleep(RESUME_WAIT_S)
+            _check(job_id)
+    raise AssertionError("unreachable")
+
+
 def _fail(job_id: int, message: str) -> None:
     """A project that already has clips stays usable (done, with a note on why it stopped
     early); only a project with nothing to show is marked failed."""
@@ -317,6 +380,8 @@ def _run(job_id: int) -> None:
         used = [(c.start_s, c.end_s) for c in existing]
         done_ids = [cid for cid in done_ids if any(c.id == cid for c in existing)]  # drop clips deleted since
         taste = user_taste(db, user_id)
+        created_at = job.created_at
+    drop_stale_files(job_id, created_at)
     cancel_event = _cancels.get(job_id)
     work = job_dir(job_id)
     work.mkdir(parents=True, exist_ok=True)
@@ -353,7 +418,7 @@ def _run(job_id: int) -> None:
 
         media = audio_file(job_id)  # already downloaded by an interrupted run?
         if media is None:
-            media = fetch_audio(info, work, duration, on_progress=audio_progress, cancel=cancel_event)
+            media = _resuming(job_id, "audio", lambda: fetch_audio(info, work, duration, on_progress=audio_progress, cancel=cancel_event))
         # Not every platform reports a duration (and estimates can be off): trust the file.
         measured, _ = probe(media)
         duration = min(measured, max_seconds) if measured > 0 else duration
@@ -391,7 +456,7 @@ def _run(job_id: int) -> None:
         section = work / "sections" / f"{stem}.mp4"  # fetched by an interrupted run?
         if not section.exists():
             _update(job_id, status=ImportStatus.CUTTING, detail=f"Fetching clip {len(clip_ids) + 1} in HD")
-            section = fetch_section(info, work / "sections", stem, start_s, end_s, cancel=cancel_event)
+            section = _resuming(job_id, "clip download", lambda: fetch_section(info, work / "sections", stem, start_s, end_s, cancel=cancel_event))
         _update(job_id, detail=f"Cutting clip {len(clip_ids) + 1}")
         cut_vertical(section, 0, end_s - start_s, out, layout)
         last_section[:] = [section]
@@ -535,7 +600,7 @@ def cut_and_handoff(
                 raw_file_path=str(out),
                 file_path=public_path(out),
                 highlight_score=moment.score,
-                title=f"{title} Â· Clip {number}"[:255],
+                title=f"{title} · Clip {number}"[:255],
                 hashtags=[],
                 status=ClipStatus.READY,
                 caption_mode=CaptionMode.PLATFORM_NATIVE,

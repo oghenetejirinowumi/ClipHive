@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ from app.api.styles import router as styles_router
 from app.api.trends import radar_router, router as trends_router
 from app.config import settings
 from app.core.demo import ensure_demo_account
-from app.core.media import ffmpeg_bin
+from app.core.media import ffmpeg_bin, public_path, storage_root
 from app.db import SessionLocal, init_db
 from app.models.clip import Clip
 from app.models.enums import CaptionMode, ClipStatus
@@ -64,6 +65,9 @@ async def lifespan(app: FastAPI):
     editor_render.recover_interrupted()
     # Resolve ffmpeg once (bundled fallback goes on PATH for the caption burner and yt-dlp).
     logger.info("ffmpeg: %s", ffmpeg_bin())
+    # Say so now, not when someone's export fails.
+    if export_issue := editor_render.export_unavailable():
+        logger.warning("Editor exports won't work: %s", export_issue)
 
     with SessionLocal() as db:
         # Seed default styles
@@ -74,30 +78,33 @@ async def lifespan(app: FastAPI):
         ensure_demo_account(db)
         demo_user = db.query(User).order_by(User.id).first()
 
-        # Seed a sample clip for the local demo account only (never in production)
-        sample_video = Path("tests/fixtures/sample_raw.mp4")
-        if settings.demo_login_enabled and demo_user is not None and sample_video.exists():
-            existing_clip = db.query(Clip).first()
-            if not existing_clip:
-                punch_style = next(
-                    (s for s in styles if s.name == "Punch"),
-                    styles[0] if styles else None,
-                )
-                sample_clip = Clip(
+        # A sample clip for the local demo account (never in production: demo login is off there).
+        # Once per storage folder, so clearing your clips doesn't bring it back, and copied into
+        # storage/ so it plays (a file outside storage has no public URL).
+        sample_video = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "sample_raw.mp4"
+        seeded = storage_root() / ".demo-sample-seeded"
+        if settings.demo_login_enabled and demo_user is not None and sample_video.exists() and not seeded.exists():
+            if db.query(Clip).filter(Clip.user_id == demo_user.id).first() is None:
+                copy = storage_root() / "clips" / "demo_sample.mp4"
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sample_video, copy)
+                punch_style = next((s for s in styles if s.name == "Punch"), styles[0] if styles else None)
+                db.add(Clip(
                     user_id=demo_user.id,
                     start_s=0.0,
                     end_s=10.0,
-                    raw_file_path=str(sample_video.resolve()),
+                    raw_file_path=str(copy),
+                    file_path=public_path(copy),
                     caption_style_id=punch_style.id if punch_style else None,
-                    caption_mode=CaptionMode.BURNED,
+                    caption_mode=CaptionMode.PLATFORM_NATIVE,
                     highlight_score=94.5,
                     title="Epic Clutch Stream Moment",
                     hashtags=["#gaming", "#clutch", "#streamer"],
-                    status=ClipStatus.PROCESSING,
-                )
-                db.add(sample_clip)
+                    status=ClipStatus.READY,
+                ))
                 db.commit()
-                logger.info("Seeded initial fixture clip for testing.")
+                logger.info("Seeded a sample clip for the demo account.")
+            seeded.touch()
 
     ingest_worker.start()
     background = [asyncio.create_task(publisher_loop())]

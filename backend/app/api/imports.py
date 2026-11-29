@@ -42,6 +42,7 @@ def import_link(body: ImportLinkRequest, user: Owner, db: DbSession) -> ImportJo
     db.add(job)
     db.commit()
     db.refresh(job)
+    pipeline.fresh_job_dir(job.id)
     pipeline.submit(job.id)
     return job
 
@@ -67,6 +68,7 @@ def import_upload(
     db.add(job)
     db.commit()
     db.refresh(job)
+    pipeline.fresh_job_dir(job.id)
     try:
         pipeline.save_upload(job.id, file.file, name)
     except IngestError as err:
@@ -99,7 +101,7 @@ def retry_import(job_id: int, user: Owner, db: DbSession) -> ImportJob:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Import not found.")
     if job.status != ImportStatus.FAILED:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only a failed project can be retried.")
-    job.status, job.error, job.detail = ImportStatus.QUEUED, None, "Retrying"
+    job.status, job.error, job.detail, job.finished_at = ImportStatus.QUEUED, None, "Retrying", None
     db.commit()
     db.refresh(job)
     pipeline.submit(job.id)

@@ -169,7 +169,7 @@ def _rules(radar: Radar, ctx: dict) -> list[Suggestion]:
         caps = ins.get("caps_title_pct", 0)
         out.append(Suggestion(
             kind="title",
-            title=f"Short titles win: about {ins['median_title_words']} words",
+            title=f"Short titles win: about {ins['median_title_words']} word{'' if ins['median_title_words'] == 1 else 's'}",
             why=f"Top clip titles are short reactions, not descriptions. {caps}% are in caps. Lead with the moment, not the context.",
         ))
     return out[:6]

@@ -247,7 +247,7 @@ export function HashtagResearch() {
           ? "YouTube trends are coming soon"
           : youtubeStatus.healthy === false
             ? "YouTube trends couldn't be updated. Try again later."
-            : `YouTube Shorts · ${youtubeStatus.tracked_video_count} videos tracked · ${updatedLabel(youtubeStatus?.last_success)}`
+            : `YouTube Shorts · ${youtubeStatus.tracked_video_count} ${youtubeStatus.tracked_video_count === 1 ? "video" : "videos"} tracked ·${updatedLabel(youtubeStatus?.last_success)}`
       : "TikTok · add hashtags you're tracking by importing them";
 
   function addTag(tag: string) {
@@ -704,7 +704,7 @@ export function HashtagResearch() {
                 ))}
                 <p className="text-meta text-ink-muted">
                   {patterns.disclaimer} Median title length:{" "}
-                  {patterns.median_title_words} words.
+                  {patterns.median_title_words} {patterns.median_title_words === 1 ? "word" : "words"}.
                 </p>
               </div>
             ) : (

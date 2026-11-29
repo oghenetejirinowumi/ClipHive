@@ -9,25 +9,30 @@ frontend calls POST /api/clips/{id}/caption.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.deps import DbSession, Owner
+from app.core.daemon_pool import DaemonPool
 from app.core.media import media_path, public_path, remove_media, storage_root
+from app.db import SessionLocal
 from app.models import CaptionMode, Clip, ClipStatus, ImportJob, ImportSource, ImportStatus
 from app.schemas.import_job import (
     ClipEditRequest, ImportRead, LayoutRequest, Moment, PreviewState, StarRequest, StarResult, StudioClip, StudioClipRequest, StudioProject,
 )
 from app.services.clip.cutter import cut_vertical
 from app.services.clip.ai_rank import pick_highlights
+from app.services.clip.clip_locks import clip_lock
 from app.services.clip.detector import energy_curve
 from app.services.clip.taste import starred_count, user_taste
 from app.services.ingest import pipeline
 from app.services.ingest.downloader import IngestError
 
 router = APIRouter(prefix="/studio", tags=["studio"])
+logger = logging.getLogger("cliphive.studio")
 
 
 def _job_for(db: DbSession, job_id: int, user_id: int) -> ImportJob:
@@ -87,7 +92,7 @@ def _owning_job(db: DbSession, clip_id: int, user_id: int) -> ImportJob | None:
 def _analysis(job: ImportJob, db: DbSession) -> dict:
     """Energy curve + suggested moments, cached in the job folder (decoding audio is the slow bit)."""
     cache = pipeline.job_dir(job.id) / "analysis.json"
-    if cache.exists():
+    if cache.exists() and pipeline.belongs_to_job(cache, job.created_at):  # not an older same-id project's
         return json.loads(cache.read_text(encoding="utf-8"))
     media = pipeline.analysis_media(job) or pipeline.source_file(job.id)
     if media is None:
@@ -250,19 +255,30 @@ def create_clip(job_id: int, body: StudioClipRequest, user: Owner, db: DbSession
     job.clip_layouts = {**(job.clip_layouts or {}), str(clip.id): body.layout}
     db.commit()
     db.refresh(clip)
-    try:
-        from app.api.clips import ensure_clip_transcript
-
-        ensure_clip_transcript(clip, db)
-    except Exception as err:
-        logger.warning("Auto transcription skipped for studio clip %s: %s", clip.id, err)
-    try:
-        from app.services.ai.ai_pack import auto_run_ai_pack
-
-        auto_run_ai_pack(clip, db)
-    except Exception as err:
-        logger.warning("Auto AI packaging skipped for studio clip %s: %s", clip.id, err)
+    # Transcript + AI title/hashtags take ~5-10s; the clip is already playable and postable, so
+    # don't make the cut wait for them.
+    _finisher.submit(_finish_new_clip, clip.id)
     return _studio_clip(clip, job)
+
+
+_finisher = DaemonPool(2, "studio-finish")
+
+
+def _finish_new_clip(clip_id: int) -> None:
+    """Transcribe and AI-package a hand-cut clip, after its cut has returned. Holds the clip's
+    lock so a caption burn requested meanwhile reuses this transcript instead of making its own."""
+    from app.api.clips import ensure_clip_transcript
+    from app.services.ai.ai_pack import auto_run_ai_pack
+
+    with clip_lock(clip_id), SessionLocal() as db:
+        clip = db.get(Clip, clip_id)
+        if clip is None:
+            return
+        for step, name in ((ensure_clip_transcript, "transcription"), (auto_run_ai_pack, "AI packaging")):
+            try:
+                step(clip, db)
+            except Exception as err:  # noqa: BLE001 - optional extras; the clip is fine without them
+                logger.warning("Auto %s skipped for studio clip %s: %s", name, clip_id, err)
 
 
 @router.post("/clips/{clip_id}/edit", response_model=StudioClip)
@@ -275,7 +291,8 @@ def edit_clip(clip_id: int, body: ClipEditRequest, user: Owner, db: DbSession) -
 
     ctx = dict(clip.context_json or {})
     layout = body.layout or (job.clip_layouts or {}).get(str(clip.id), job.layout or "fill")
-    speed = body.speed if body.speed is not None else float(ctx.get("speed", 1.0))
+    old_speed = float(ctx.get("speed", 1.0))
+    speed = body.speed if body.speed is not None else old_speed
     volume = body.volume if body.volume is not None else float(ctx.get("volume", 1.0))
     color_filter = body.color_filter if body.color_filter is not None else str(ctx.get("color_filter", "none"))
     start_s = body.start_s if body.start_s is not None else clip.start_s
@@ -319,8 +336,9 @@ def edit_clip(clip_id: int, body: ClipEditRequest, user: Owner, db: DbSession) -
         ctx["caption_position_y"] = caption_pos
     clip.context_json = ctx
 
-    # Reset transcription if timing changed so subtitles re-align to new speed/range
-    if range_changed or abs(speed - float(clip.context_json.get("speed", 1.0))) > 0.01:
+    # Reset transcription if timing changed so subtitles re-align to new speed/range. (Compared
+    # with the speed before this edit: ctx already holds the new one.)
+    if range_changed or abs(speed - old_speed) > 0.01:
         clip.transcript_json = None
 
     job.clip_layouts = {**(job.clip_layouts or {}), str(clip.id): layout}
@@ -354,9 +372,12 @@ def change_layout(clip_id: int, body: LayoutRequest, user: Owner, db: DbSession)
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This clip wasn't cut from one of your projects.")
     stamp = int(time.time() * 1000)
     out = storage_root() / "clips" / f"studio_{job.id}_{clip.id}_{body.layout}_{stamp}.mp4"
-    if not _cut_from_local(job, clip, clip.start_s, clip.end_s, out, body.layout):
+    # Keep the clip's edits (speed, volume, colour filter): a layout switch only changes the framing.
+    ctx = clip.context_json or {}
+    look = {"speed": float(ctx.get("speed", 1.0)), "volume": float(ctx.get("volume", 1.0)), "color_filter": str(ctx.get("color_filter", "none"))}
+    if not _cut_from_local(job, clip, clip.start_s, clip.end_s, out, body.layout, **look):
         try:  # nothing on disk (older link clip): fetch its range again
-            section = pipeline.cut_range_for_link(job, clip.start_s, clip.end_s, out, body.layout, f"studio_{stamp}")
+            section = pipeline.cut_range_for_link(job, clip.start_s, clip.end_s, out, body.layout, f"studio_{stamp}", **look)
             section.replace(pipeline.section_file(job.id, clip.id))
         except IngestError as err:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(err)) from err

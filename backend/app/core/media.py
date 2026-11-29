@@ -95,6 +95,21 @@ def ffmpeg_bin() -> str:
     return str(target)
 
 
+# Where scripts/get_ffprobe.py puts ffprobe: fixed (backend/bin/), whatever folder the API runs from.
+LOCAL_BIN_DIR = Path(__file__).resolve().parents[2] / "bin"
+
+
+def ffprobe_bin() -> str | None:
+    """FFPROBE_PATH setting → ffprobe on PATH → next to the ffmpeg in use → backend/bin/.
+
+    None when there's none: only editor exports need it, and the bundled imageio-ffmpeg has no
+    ffprobe. Not cached, so one added while the server runs is picked up by the next export.
+    """
+    exe = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    candidates = [settings.ffprobe_path, shutil.which("ffprobe"), str(Path(ffmpeg_bin()).with_name(exe)), str(LOCAL_BIN_DIR / exe)]
+    return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
 class MediaError(RuntimeError):
     """ffmpeg failed; the message is safe to show to the user."""
 

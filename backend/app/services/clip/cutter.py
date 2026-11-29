@@ -22,33 +22,39 @@ COLOR_FILTERS: dict[str, str] = {
     "dramatic": "hue=s=0,eq=contrast=1.25:brightness=-0.04",
 }
 
-FILL_FILTER = (
-    "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',"
-    "scale=1080:1920:force_original_aspect_ratio=decrease,"
-    "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
-)
+# Each layout is a "head" (cut the source down to what's kept) and a "frame" (scale and place it
+# on the 1080×1920 canvas), so build_vf can colour-grade in between, at source size.
+FILL_HEAD = "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)'"
+FILL_FRAME = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
+FILL_FILTER = f"{FILL_HEAD},{FILL_FRAME}"
 
 # Big sources (4K phone video) are shrunk to fit 1080×1920 once, up front, so neither branch
 # below rescales full 4K frames (that alone made a 30 s cut take ~40% longer). The background
 # is blurred at quarter size (much cheaper than blurring 1080×1920) then scaled up; it's blurred,
 # so it uses the fastest scaler.
-BLUR_FILTER = (
-    "scale='min(iw,1080)':'min(ih,1920)':force_original_aspect_ratio=decrease:flags=bilinear,"
+BLUR_HEAD = "scale='min(iw,1080)':'min(ih,1920)':force_original_aspect_ratio=decrease:flags=bilinear"
+BLUR_FRAME = (
     "split=2[bg][fg];"
     "[bg]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=270:480,boxblur=12:3,"
     "scale=1080:1920:flags=fast_bilinear,eq=brightness=-0.12:saturation=1.15[bgb];"
     "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgs];"
     "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1"
 )
+BLUR_FILTER = f"{BLUR_HEAD},{BLUR_FRAME}"
 
 
 def build_vf(layout: str = "fill", speed: float = 1.0, color_filter: str = "none") -> str:
-    """Combines vertical framing, color filter, and time-scale PTS manipulation."""
-    base = BLUR_FILTER if layout == "blur" else FILL_FILTER
-    parts = [base]
+    """Combines vertical framing, color filter, and time-scale PTS manipulation.
+
+    The colour grade runs before the frame is scaled up to 1080×1920: it's per-pixel, so it looks
+    the same, but on a 1080p source it touches a third of the pixels. Measured on an 8 s cut of a
+    1080p source: "cool"/"warm" fill 9.6 s -> 4.8 s, blur 10.2 s -> 7.5 s."""
+    head, frame = (BLUR_HEAD, BLUR_FRAME) if layout == "blur" else (FILL_HEAD, FILL_FRAME)
+    parts = [head]
     col = COLOR_FILTERS.get(color_filter or "none", "")
     if col:
         parts.append(col)
+    parts.append(frame)
     if abs(speed - 1.0) > 0.01:
         parts.append(f"setpts=(1/{speed:.4f})*PTS")
     return ",".join(parts)
