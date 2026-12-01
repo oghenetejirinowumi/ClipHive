@@ -11,6 +11,7 @@ import { Scrubber } from "@/components/studio/Scrubber";
 import { SocialTrendsPanel } from "@/components/studio/SocialTrendsPanel";
 import { Badge, Button, buttonClass, Em, Field, Icon, Notice, Panel, SectionLabel, Segmented, Select, StatusBadge } from "@/components/ui";
 import { api, ApiError, API_URL, GENERIC_ERROR, friendly } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   FILTER_OPTIONS,
   formatTime,
@@ -27,7 +28,7 @@ import {
 type CaptionStyle = { id: number; name: string };
 type Message = { tone: "brand" | "success" | "danger"; text: string } | null;
 
-const LENGTHS = ["15", "30", "60"] as const;
+const LENGTHS = ["15", "30", "60", "180"] as const;
 
 const errorText = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
 
@@ -95,12 +96,9 @@ export default function StudioPage({ params }: { params: Promise<{ id: string }>
     if (!project || hasVideo) return;
     if (previewStatus === "none") {
       api(`/api/studio/imports/${project.job.id}/preview`, { method: "POST" }).then(load).catch(() => {});
-      return;
     }
-    if (previewStatus !== "fetching") return;
-    const t = setInterval(load, 2000);
-    return () => clearInterval(t);
   }, [project, hasVideo, previewStatus, load]);
+  useVisibleInterval(load, 2000, Boolean(project) && !hasVideo && previewStatus === "fetching");
 
   const onMoreFinished = useCallback(
     async (added: number, job: ImportJob) => {
@@ -416,7 +414,7 @@ export default function StudioPage({ params }: { params: Promise<{ id: string }>
               label="Clip length"
               value={(LENGTHS.find((l) => Math.abs(Number(l) - length) < 0.5) ?? "") as (typeof LENGTHS)[number]}
               onChange={(v) => setLength(Number(v))}
-              options={LENGTHS.map((l) => ({ value: l, label: `${l}s` }))}
+              options={LENGTHS.map((l) => ({ value: l, label: Number(l) > 60 ? `${Number(l) / 60}min` : `${l}s` }))}
             />
           </div>
 

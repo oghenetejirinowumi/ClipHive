@@ -117,7 +117,8 @@ export function CaptionPreview({
           {line.map((w) => {
             const active = w.i === activeIndex;
             const lit = active || (mode === "karaoke" && w.i < activeIndex);
-            const hidden = (mode === "reveal" && w.i > activeIndex) || (mode === "single_word" && !active);
+            // Like the burned captions: a word shows only once it's said (whole lines only in "line" mode).
+            const hidden = (mode !== "line" && w.i > activeIndex) || (mode === "single_word" && !active);
             const scale = animated && active ? (w.hype ? o.hype_scale : o.active_scale) / 100 : 1;
             const stableScale = animated ? (w.hype ? Math.max(o.active_scale, o.hype_scale) : o.active_scale) / 100 : 1;
             const colour = isBox && active ? o.active_text_color : lit && mode !== "line" && !isBox ? o.active_color : o.text_color;

@@ -50,9 +50,9 @@ from app.models import (
 from app.services.agents import events
 from app.services.agents.producer import ProducerJob, run_producer
 from app.services.clip.cutter import cut_vertical
-from app.services.clip.detector import Highlight
 from app.services.clip.taste import user_taste
 from app.services.ingest.downloader import (
+    BLUR_SECTION_HEIGHT,
     Cancelled,
     IngestError,
     NetworkError,
@@ -221,6 +221,28 @@ def submit(job_id: int) -> None:
     _executor.submit(_run_safely, job_id)
 
 
+# The job this worker thread is running: (id, its created_at, its cancel event). SQLite reuses
+# the id of a deleted project for the next one, so a worker still finishing a deleted project
+# must recognise "job 1" is no longer its job 1: it stops, and never writes into the new one.
+_local = threading.local()
+
+
+def _mine(job_id: int) -> tuple[int, object, threading.Event | None] | None:
+    mine = getattr(_local, "job", None)
+    return mine if mine and mine[0] == job_id else None
+
+
+def _event(job_id: int) -> threading.Event | None:
+    """This worker's cancel event for the job (not a newer project's that reused the id)."""
+    mine = _mine(job_id)
+    return mine[2] if mine else _cancels.get(job_id)
+
+
+def _ours(job_id: int, row: ImportJob | None) -> bool:
+    mine = _mine(job_id)
+    return row is not None and (mine is None or mine[1] is None or row.created_at == mine[1])
+
+
 def cancel(job_id: int) -> None:
     """Stop a running job: its watcher kills the job's ffmpeg within ~2s."""
     event = _cancels.get(job_id)
@@ -242,6 +264,9 @@ def remove_files(job_id: int, extra: list[Path] | None = None) -> None:
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            with SessionLocal() as db:
+                if db.get(ImportJob, job_id) is not None:  # a new project reused the id: the folder is its now
+                    return
             shutil.rmtree(job_dir(job_id), ignore_errors=True)
             if not job_dir(job_id).exists():
                 return
@@ -252,18 +277,26 @@ def remove_files(job_id: int, extra: list[Path] | None = None) -> None:
 
 def _check(job_id: int) -> None:
     """Abort between steps if the job was cancelled or deleted."""
-    event = _cancels.get(job_id)
+    event = _event(job_id)
     if event is not None and event.is_set():
         raise Cancelled()
     with SessionLocal() as db:
-        if db.get(ImportJob, job_id) is None:
+        if not _ours(job_id, db.get(ImportJob, job_id)):
             raise Cancelled()
+
+
+def _stopped(job_id: int) -> bool:
+    try:
+        _check(job_id)
+    except Cancelled:
+        return True
+    return False
 
 
 def _update(job_id: int, **fields) -> None:
     with SessionLocal() as db:
         job = db.get(ImportJob, job_id)
-        if job:
+        if _ours(job_id, job):
             for key, value in fields.items():
                 setattr(job, key, value)
             db.commit()
@@ -285,7 +318,7 @@ def _resuming(job_id: int, what: str, fetch: Callable[[], Path]) -> Path:
                 raise
             logger.info("Import %s: connection dropped fetching %s; resuming in %ss (%d/%d)", job_id, what, RESUME_WAIT_S, attempt, RESUME_ATTEMPTS - 1)
             _update(job_id, detail=f"Connection dropped. Resuming the {what} in {RESUME_WAIT_S}s")
-            event = _cancels.get(job_id)
+            event = _event(job_id)
             if event is not None and event.wait(RESUME_WAIT_S):
                 raise Cancelled()
             if event is None:
@@ -299,7 +332,7 @@ def _fail(job_id: int, message: str) -> None:
     early); only a project with nothing to show is marked failed."""
     with SessionLocal() as db:
         job = db.get(ImportJob, job_id)
-        if job is None:
+        if not _ours(job_id, job):
             return
         kept = db.query(Clip).filter(Clip.id.in_(job.clip_ids or [])).count() if job.clip_ids else 0
         if kept:
@@ -313,6 +346,10 @@ def _fail(job_id: int, message: str) -> None:
 
 
 def _run_safely(job_id: int) -> None:
+    event = _cancels.get(job_id)
+    with SessionLocal() as db:
+        row = db.get(ImportJob, job_id)
+        _local.job = (job_id, row.created_at if row else None, event)
     try:
         _run(job_id)
     except Cancelled:
@@ -323,7 +360,9 @@ def _run_safely(job_id: int) -> None:
         logger.exception("Import %s crashed", job_id)
         _fail(job_id, "Something went wrong while processing this video.")
     finally:
-        _cancels.pop(job_id, None)
+        _local.job = None
+        if _cancels.get(job_id) is event:  # not a newer project's event, if the id was reused
+            _cancels.pop(job_id, None)
 
 
 # ---------------------------------------------------------------- link metadata
@@ -382,7 +421,7 @@ def _run(job_id: int) -> None:
         taste = user_taste(db, user_id)
         created_at = job.created_at
     drop_stale_files(job_id, created_at)
-    cancel_event = _cancels.get(job_id)
+    cancel_event = _event(job_id)
     work = job_dir(job_id)
     work.mkdir(parents=True, exist_ok=True)
     max_seconds = max_import_seconds()
@@ -424,12 +463,14 @@ def _run(job_id: int) -> None:
         duration = min(measured, max_seconds) if measured > 0 else duration
 
     _check(job_id)
-    _update(job_id, status=ImportStatus.ANALYZING, progress=37, title=title, duration_s=duration, thumbnail_path=thumb_public, detail="Finding the best moments")
+    # A resumed run keeps the progress its finished clips earned instead of dropping back.
+    floor = 45 + int(54 * len(done_ids) / max(1, count)) if done_ids else 0
+    _update(job_id, status=ImportStatus.ANALYZING, progress=max(37, floor), title=title, duration_s=duration, thumbnail_path=thumb_public, detail="Finding the best moments")
 
     # 2-3. The Producer agent picks the moments, cuts each as 9:16 and packages it (it falls
     # back to the fixed loudness pipeline without a model key; see services/agents). It reads
     # the audio we downloaded; a link's cuts fetch just their range in HD.
-    _update(job_id, progress=40, detail="Agent is reviewing the moments")
+    _update(job_id, progress=max(40, floor), detail="Agent is reviewing the moments")
     source_ctx = {
         "source": source.value if hasattr(source, "value") else str(source),
         "source_title": title,
@@ -442,40 +483,56 @@ def _run(job_id: int) -> None:
         "source_url": url,
         "import_job_id": job_id,
     }
-    clip_ids: list[int] = done_ids
+    # A copy: when this was the same list, every new clip counted as "already done", so progress
+    # sat at 45% until the very end and the "clips ready" notification never went out.
+    clip_ids: list[int] = list(done_ids)
     layouts: dict[str, str] = done_layouts
     wanted = max(0, count - len(done_ids))
     last_section: list[Path] = []  # the section the latest cut used, moved next to its clip
 
+    def progress(part: float = 0.0) -> int:
+        """45% once the moments are picked, then each clip's share of the rest; `part` is how far
+        the clip being made is (0-1). Clips an interrupted run already cut count as done."""
+        made = len(clip_ids) + max(0.0, min(1.0, part))
+        return min(99, 45 + int(54 * made / max(1, count)))
+
     def cut(start_s: float, end_s: float, out: Path) -> None:
         _check(job_id)
+        n = len(clip_ids) + 1
         if info is None:  # uploads: cut straight from the file
+            _update(job_id, status=ImportStatus.CUTTING, detail=f"Cutting clip {n}", progress=progress(0.1))
             cut_vertical(media, start_s, end_s, out, layout)
-            return
-        stem = _section_stem(start_s, end_s)
-        section = work / "sections" / f"{stem}.mp4"  # fetched by an interrupted run?
-        if not section.exists():
-            _update(job_id, status=ImportStatus.CUTTING, detail=f"Fetching clip {len(clip_ids) + 1} in HD")
-            section = _resuming(job_id, "clip download", lambda: fetch_section(info, work / "sections", stem, start_s, end_s, cancel=cancel_event))
-        _update(job_id, detail=f"Cutting clip {len(clip_ids) + 1}")
-        cut_vertical(section, 0, end_s - start_s, out, layout)
-        last_section[:] = [section]
+        else:
+            stem = _section_stem(start_s, end_s)
+            section = work / "sections" / f"{stem}.mp4"  # fetched by an interrupted run?
+            if not section.exists():
+                _update(job_id, status=ImportStatus.CUTTING, detail=f"Fetching clip {n} in HD", progress=progress(0.05))
+                section = _resuming(job_id, "clip download", lambda: fetch_section(
+                    info, work / "sections", stem, start_s, end_s, max_height=section_height(layout), cancel=cancel_event,
+                    on_progress=lambda f: _update(job_id, progress=progress(0.05 + 0.4 * f))))
+            _update(job_id, status=ImportStatus.CUTTING, detail=f"Cutting clip {n}", progress=progress(0.45))
+            cut_vertical(section, 0, end_s - start_s, out, layout)
+            last_section[:] = [section]
+        _update(job_id, detail=f"Writing captions for clip {n}", progress=progress(0.8))
 
     def on_clip(clip_id: int) -> None:
         clip_ids.append(clip_id)
         layouts[str(clip_id)] = layout
         if last_section:  # keep the HD section so a layout switch needs no re-download
             last_section.pop().replace(section_file(job_id, clip_id))
-        made = len(clip_ids) - len(done_ids)
-        _update(job_id, status=ImportStatus.CUTTING, clip_ids=list(clip_ids), clip_layouts=dict(layouts),
-                progress=min(99, 45 + int(54 * made / max(1, wanted))))
+        _update(job_id, status=ImportStatus.CUTTING, clip_ids=list(clip_ids), clip_layouts=dict(layouts), progress=progress())
+
+    def on_status(text: str) -> None:
+        _update(job_id, detail=text, progress=max(floor, {"Listening to the whole video": 40, "Picking the best moments": 43}.get(text, 43)))
 
     if wanted:
         run_producer(ProducerJob(
             job_id=job_id, user_id=user_id, src=media, duration=duration, count=wanted, clip_seconds=seconds,
             layout=layout, title=title or "Imported video", source_ctx=source_ctx, brief=brief, on_clip=on_clip,
+            on_status=on_status, should_stop=lambda: _stopped(job_id),
             cut=cut, exclude=used, taste=taste, first_number=len(done_ids) + 1,
         ))
+        _check(job_id)  # deleted or cancelled while the producer ran: don't mark it done
 
     # Fewer clips than asked means the video has run out of fresh moments: record what it has.
     made = len(clip_ids) - len(done_ids)
@@ -485,6 +542,11 @@ def _run(job_id: int) -> None:
         events.notify(user_id, f"{made} clip{'s' if made != 1 else ''} ready for review", f'From "{title}". Approve them in your inbox.', "/inbox")
     if info is not None:  # warm the studio's scrubbing preview so it's ready when they open it
         start_preview(job_id)
+
+
+def section_height(layout: str) -> int:
+    """How tall an HD section to fetch: Blur shrinks the frame anyway, Fill crops into it."""
+    return BLUR_SECTION_HEIGHT if layout == "blur" else 1080
 
 
 def _section_stem(start_s: float, end_s: float) -> str:
@@ -550,7 +612,7 @@ def cut_range_for_link(
 ) -> Path:
     """Studio cut on a link job: fetch just [start, end] in HD, then cut it. Returns the section file."""
     info = load_info(job)
-    section = fetch_section(info, job_dir(job.id) / "sections", stem, start_s, end_s)
+    section = fetch_section(info, job_dir(job.id) / "sections", stem, start_s, end_s, max_height=section_height(layout))
     cut_vertical(
         section,
         0,
@@ -565,61 +627,6 @@ def cut_range_for_link(
 
 
 # ---------------------------------------------------------------- live recordings
-
-
-def cut_and_handoff(
-    src: Path,
-    moments: list[Highlight],
-    *,
-    user_id: int,
-    title: str,
-    name: str,
-    layout: str = "blur",
-    stream_id: int | None = None,
-    offset_s: float = 0.0,
-    first_number: int = 1,
-    on_clip: Callable[[list[int], int], None] | None = None,
-) -> list[int]:
-    """Cut each moment of a local file as a 9:16 clip and write it as a ready `clips` row.
-
-    Live recordings use this: a segment passes offset_s (where it starts in the broadcast) so
-    start_s/end_s are broadcast times, and first_number so clip titles keep counting across
-    segments. (Link and upload imports go through the Producer agent instead.)
-    """
-    clips_dir = storage_root() / "clips"
-    clip_ids: list[int] = []
-    for n, moment in enumerate(moments, start=1):
-        number = first_number + n - 1
-        out = cut_vertical(src, moment.start_s, moment.end_s, clips_dir / f"{name}_{number}.mp4", layout)
-        with SessionLocal() as db:
-            clip = Clip(
-                user_id=user_id,
-                stream_id=stream_id,
-                start_s=round(offset_s + moment.start_s, 2),
-                end_s=round(offset_s + moment.end_s, 2),
-                raw_file_path=str(out),
-                file_path=public_path(out),
-                highlight_score=moment.score,
-                title=f"{title} · Clip {number}"[:255],
-                hashtags=[],
-                status=ClipStatus.READY,
-                caption_mode=CaptionMode.PLATFORM_NATIVE,
-                moment_features=moment.features or None,
-                review_status="pending",
-            )
-            db.add(clip)
-            db.commit()
-            db.refresh(clip)
-            try:
-                from app.api.clips import ensure_clip_transcript
-
-                ensure_clip_transcript(clip, db)
-            except Exception as e:
-                logger.warning("Could not auto-transcribe moment clip %s: %s", clip.id, e)
-            clip_ids.append(clip.id)
-        if on_clip:
-            on_clip(clip_ids, n)
-    return clip_ids
 
 
 # ---------------------------------------------------------------- uploads

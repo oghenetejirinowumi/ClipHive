@@ -46,6 +46,24 @@ export type AgentStats = {
   channels_watched: number;
 };
 
+/** What the context engine wrote about a clip (backend services/ai/context_engine.py). */
+export type ClipContext = {
+  game_or_topic?: string;
+  suggested_style?: string;
+  style_rationale?: string;
+  summary?: string;
+  event_type?: string;
+  mood?: string;
+  why_clipped?: string;
+  hook_type?: string;
+  /** On screen for the first seconds. */
+  text_hook?: string;
+  /** The post's caption line (TikTok's description). */
+  caption_hook?: string;
+  /** Finishing switches; missing = on. */
+  finish?: { censor?: boolean; hook?: boolean; sfx?: boolean };
+};
+
 export type InboxClip = {
   id: number;
   title: string | null;
@@ -58,11 +76,13 @@ export type InboxClip = {
   review_status: "pending" | "approved" | "rejected";
   highlight_score: number | null;
   caption_style_id: number | null;
-  context_json: { game_or_topic?: string; suggested_style?: string; style_rationale?: string; summary?: string } | null;
+  context_json: ClipContext | null;
   created_at: string;
   reason: string | null;
   source_title: string | null;
   import_job_id: number | null;
+  /** The captions contain words that masking hides, so the switch is worth showing. */
+  swearing?: boolean;
   /** null for live-recording clips, which can't be re-cut in the other layout. */
   layout: "fill" | "blur" | null;
 };

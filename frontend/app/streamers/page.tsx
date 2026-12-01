@@ -10,6 +10,7 @@ import { Badge, Button, buttonClass, ChannelAvatar, Em, Field, Icon, Notice, Pan
 import { api, ApiError, friendly } from "@/lib/api";
 import { timeAgo, type AgentRun } from "@/lib/agents";
 import { cn } from "@/lib/cn";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 type Platform = "twitch" | "kick" | "youtube";
 
@@ -116,13 +117,10 @@ export default function StreamersPage() {
 
   useEffect(() => {
     loadStatus();
-    const poll = setInterval(() => loadStatus(), POLL_MS);
     const clock = setInterval(() => tick((n) => n + 1), 10_000);
-    return () => {
-      clearInterval(poll);
-      clearInterval(clock);
-    };
+    return () => clearInterval(clock);
   }, [loadStatus]);
+  useVisibleInterval(loadStatus, POLL_MS);
 
   const load = useCallback(async () => {
     try {
@@ -247,10 +245,10 @@ export default function StreamersPage() {
         eyebrow="Scout agent"
         title={
           <>
-            Channels we&apos;re <Em>watching</Em>
+            Channels you <Em>follow</Em>
           </>
         }
-        description="Live streams can be recorded and clipped as they go. New VODs are clipped automatically and land in your inbox."
+        description="You choose what gets clipped: press Record now while a channel is live, or pick one of its past videos."
         decoration={
           <>
             <HoneycombLattice tone="inverse" fade="right" />

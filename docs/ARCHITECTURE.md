@@ -403,6 +403,36 @@ The stream monitor:
 - Stops on user request, stream end, or `MAX_STREAM_HOURS`.
 - Marks interrupted recordings failed during recovery.
 
+Each finished segment goes through the Producer agent, the same as an import
+(`ProducerJob` with `stream_id`, `offset_s` and `brief.origin = "live"`). The
+segment is transcribed, moments are judged by what's said, each cut runs from
+setup to payoff, and every clip is packaged and finished (see
+[Finishing clips](#finishing-clips)). A quiet segment (break screen, menus) may
+produce no clips: for live segments the agent may cut nothing, and then there is
+no loudness fallback. Clips store broadcast times, so `start_s` is where the
+moment happened in the stream. Before November 2026, segments were cut as fixed
+30 s windows around the loudest second, with no transcript or packaging. The
+Inbox's "Finish them" button (`POST /api/inbox/finish`) gives clips made that way
+context, hooks and captions, one at a time.
+
+### Clip length
+
+`clip_seconds` on a project, or `SEGMENT_CLIP_SECONDS` for live recordings, is
+read by `services/clip/lengths.py`:
+
+| Value | Shown as | Range |
+| --- | --- | --- |
+| 0 (default) | Auto | 15-60 s, as long as the moment needs |
+| up to 30 | Up to 30s | N/3 to N s |
+| more than 30 | 30s-1min (60) | N/2 to N s |
+
+The detectors scan with a window from the rule. With a model, the agent chooses
+each cut inside the range, told to end only after the payoff and the reaction.
+Without one, `complete_moment` stretches the detector's window to the whole
+stretch of talk around it (stretches end at a silence of 1.2 s or more) plus a
+1.5 s beat for the reaction. `refine_bounds` then lands both cuts on sentence
+edges.
+
 ## 9. Highlight detection and AI agents
 
 ### Baseline detector
@@ -537,6 +567,48 @@ identical.
    full-color emoji.
 6. Emoji overlays are composed between the video and subtitle layers.
 7. Preview output uses the same generator and burn path at a smaller resolution.
+
+### Finishing clips
+
+With `FINISH_CLIPS=true` (the default), the Producer finishes every clip before
+it reaches the Inbox (`services/clip/finish.py`, applied in
+`process_clip_captioning`). The clean cut stays as `raw_file_path`, so finishing
+again never stacks effects or loses quality. Each part can be switched off per
+clip in the Inbox; the choice is saved as `context_json.finish`.
+
+- **Captions** are burned in the style packaging chose. The styles include Podcast
+  Bold (yellow spoken word) and Red Box (the spoken word on a red box).
+- **Text hook:** the context engine's `text_hook` is drawn for the first 3 s as
+  black words on a white rounded box near the top. Emoji are left out on screen,
+  because libass can't draw them; they stay in the post caption.
+- **Sound effects** come from the built-in library (`services/editor/sfx.py`, made
+  in code, no licensing). There is a whoosh as the hook lands, then one payoff
+  sound on the loudest moment after the hook. The sound depends on the moment:
+  a record scratch for a fail, a boom for a reaction, a bass drop for a clutch.
+  At most two pops land on hype words. The plan is saved as `context_json.sfx_plan`.
+- **Swear words** in the captions and hook are masked by default (`f**ck`,
+  `sh**t`, `a**hole`) by `services/caption/censor.py`. Whole-word rules leave
+  "class", "cockpit" and "Mississippi" alone. The audio is not changed. The Inbox
+  shows the switch only for clips whose transcript has swearing (`InboxClip.swearing`).
+
+### Hooks and context
+
+The context engine (`services/ai/context_engine.py`) writes these fields for each
+clip, alongside the title, hashtags and caption style:
+
+- `why_clipped`: what happens, and why it's worth posting.
+- `hook_type`: one of the formats in `services/ai/hooks.py` (story setup, wait for
+  it, reaction, POV, quote, disbelief, fail, hot take, question, relatable, stakes,
+  callout).
+- `text_hook`: the words on screen for the first seconds.
+- `caption_hook`: the post's caption line, which leads the caption when the
+  publisher schedules a post.
+
+The model reads the hook library with examples. When the trends collector has
+data (from the official YouTube Data API; nothing is scraped), it also reads the
+titles of the most-viewed recent Shorts, for tone only. Without a model,
+`fallback_hooks` fills a template that suits the kind of moment. The Inbox filters
+clips by kind of moment, mood, length and hook format.
 
 ### ASS
 
@@ -737,6 +809,24 @@ The frontend mostly uses React state primitives:
 
 There is no Redux, Zustand, or Apollo client in the current stack.
 
+### Keeping users' data use low
+
+Many users are on metered mobile data, so pages avoid downloading video nobody asked to watch:
+
+- **Tiles show posters, not videos.** `MediaTile` and `VideoThumb` load a small JPEG from
+  `GET /api/posters/storage/...` (about 20 KB, made once from the frame at 0.5 s and cached
+  under `storage/posters/`). A `<video preload="metadata">` tile pulled about 4 MB: a 12-clip
+  grid measured 51.5 MB, against 0.26 MB with posters. The clip itself only loads on a mouse
+  hover (to play silently) or when it's opened. Touch devices never load it from the grid. If a
+  poster can't be made (an outside URL, an unreadable file) the tile falls back to the video.
+- **Polling stops in background tabs.** `useVisibleInterval` runs a page's refresh only while
+  the tab is visible, and refreshes once when it comes back. It covers the notification bell
+  (on every page), Hub, Create, Hive, Streamers and the studio preview.
+- **The Hub polls a lean list.** `GET /api/clips?transcripts=false` leaves out word lists
+  (about 87% of the response). The open clip's words are fetched once with `GET /api/clips/{id}`.
+- API responses are gzipped by Caddy in production. Media is served with range requests and
+  cache headers (`app/core/static_cache.py`), so replays and revisits aren't downloaded again.
+
 ## 16. Authentication flow
 
 ```text
@@ -901,6 +991,7 @@ storage/
   subtitles/
   caption_previews/
   editor/
+  posters/        # tile thumbnails, mirroring the video's path (a cache: safe to delete)
 ```
 
 FFmpeg, yt-dlp, and editor renderers require real local files, so local disk is

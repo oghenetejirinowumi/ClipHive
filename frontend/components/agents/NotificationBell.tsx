@@ -6,6 +6,7 @@ import { Icon } from "@/components/ui";
 import { api } from "@/lib/api";
 import { timeAgo, type AppNotification } from "@/lib/agents";
 import { cn } from "@/lib/cn";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 /** What the agents did while you were away. Polls every 15 seconds. */
 export function NotificationBell({ align = "left", side = "bottom" }: { align?: "left" | "right"; side?: "top" | "bottom" }) {
@@ -21,9 +22,8 @@ export function NotificationBell({ align = "left", side = "bottom" }: { align?: 
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
   }, [load]);
+  useVisibleInterval(load, 15000); // on every page, so never while the tab is in the background
 
   useEffect(() => {
     if (!open) return;

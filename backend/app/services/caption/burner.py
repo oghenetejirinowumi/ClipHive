@@ -33,6 +33,11 @@ def is_videotoolbox_supported(ffmpeg_bin: str = "ffmpeg") -> bool:
     return _has_videotoolbox
 
 
+def _has_audio(ffmpeg_bin: str, path: Path) -> bool:
+    result = subprocess.run([ffmpeg_bin, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60)
+    return "Audio:" in result.stderr
+
+
 def escape_ffmpeg_filter_path(path: str | Path) -> str:
     """Escapes path string for safe inclusion in FFmpeg filter syntax."""
     p = str(Path(path).resolve()).replace("\\", "/")
@@ -48,11 +53,13 @@ def burn_subtitles(
     fonts_dir: str | Path | None = None,
     ffmpeg_bin: str | None = None,
     emojis: list | None = None,
+    sfx: list[tuple[Path, float, float]] | None = None,
 ) -> Path:
     """
     Burns an ASS subtitle file into a vertical MP4 video using FFmpeg libass.
     `emojis` (PlacedEmoji from the ASS generator) are drawn under the captions as animated
-    overlays. Returns the resolved output Path.
+    overlays. `sfx` (wav file, start second, volume) are mixed over the clip's own sound,
+    which keeps its level. Returns the resolved output Path.
     """
     ffmpeg_bin = ffmpeg_bin or bundled_ffmpeg()
     raw_path = Path(raw_video_path).resolve()
@@ -85,12 +92,29 @@ def burn_subtitles(
         from app.services.caption import emoji_render
 
         overlays = emoji_render.render_all(emojis, out_path.parent / f".{out_path.stem}_emoji")
-    if overlays:
-        from app.services.caption import emoji_render
+    sfx = [s for s in sfx or [] if Path(s[0]).is_file()]
+    if sfx and not _has_audio(ffmpeg_bin, raw_path):
+        sfx = []  # nothing to mix over (a silent source): keep it silent
+    if overlays or sfx:
+        extra, chain, label = [], [], "0:v"
+        if overlays:
+            from app.services.caption import emoji_render
 
-        extra, chain, label = emoji_render.ffmpeg_parts(overlays, 1, "0:v")
-        graph = ";".join([*chain, f"[{label}]{vf_arg}[vout]"])
-        video_args = [*extra, "-filter_complex", graph, "-map", "[vout]", "-map", "0:a?"]
+            extra, chain, label = emoji_render.ffmpeg_parts(overlays, 1, "0:v")
+        graph = [*chain, f"[{label}]{vf_arg}[vout]"]
+        audio_map = "0:a?"
+        if sfx:
+            first = 1 + extra.count("-i")
+            mix = []
+            for n, (path, start, volume) in enumerate(sfx):
+                extra += ["-i", str(path)]
+                ms = int(max(0.0, start) * 1000)
+                graph.append(f"[{first + n}:a]aformat=sample_rates=44100:channel_layouts=stereo,adelay={ms}|{ms},volume={volume:g}[sfx{n}]")
+                mix.append(f"[sfx{n}]")
+            graph.append(f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[main];"
+                         f"[main]{''.join(mix)}amix=inputs={len(sfx) + 1}:duration=first:normalize=0[aout]")
+            audio_map = "[aout]"
+        video_args = [*extra, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", audio_map]
     else:
         video_args = ["-vf", vf_arg]
 

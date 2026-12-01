@@ -145,6 +145,7 @@ def run_agent(
                 if tool is None:
                     result = {"error": f"Unknown tool {name}"}
                 else:
+                    tool_started = time.monotonic()
                     try:
                         result = tool.run(args)
                     except Exception as err:  # a tool error goes back to the model, it can recover
@@ -155,6 +156,9 @@ def run_agent(
                         line = tool.describe(args, result) if tool.describe else None
                         if line:
                             events.log(run_id, tool.event_type, line, {"tool": name, "args": args, "result": _short(result, 1500)})
+                    # max_seconds is the model's own time: transcribing a long video or cutting
+                    # 3-minute clips can take minutes and must not end the run before it picks.
+                    deadline += time.monotonic() - tool_started
             if name == "finish":
                 finished_summary = str(args.get("summary") or "").strip() or "Done."
             messages.append({"role": "tool", "tool_call_id": call.id, "content": _short(result, 6000)})

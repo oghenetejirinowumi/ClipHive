@@ -30,8 +30,19 @@ from app.config import settings
 from app.core.media import ffmpeg_bin
 from app.services.ingest import youtube_guard
 
-# ≤1080p, H.264 + AAC first so cuts are a cheap decode; anything else as a fallback.
-HD_VIDEO = "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
+
+
+def _hd_video(max_height: int) -> str:
+    """H.264 + AAC first so cuts are a cheap decode; anything else as a fallback."""
+    h = max_height
+    return f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b"
+
+
+HD_VIDEO = _hd_video(1080)
+# Blur clips shrink the whole frame to 1080 wide, and 720p is already 1280 wide: fetching 1080p
+# for them only doubled the download (about 2 minutes per 3-minute clip). Fill crops a 9:16
+# slice out of the middle, so it keeps 1080p for sharpness.
+BLUR_SECTION_HEIGHT = 720
 # Sections are stream-copied, not re-encoded (see fetch_section), so taking 1080p costs only
 # bandwidth: the one real encode is the vertical cut, and Fill's crop keeps its sharpness.
 SECTION_VIDEO = HD_VIDEO
@@ -245,13 +256,13 @@ def _probe(url: str, *, browser_cookies: bool = False) -> dict:
     return info
 
 
-def estimate_bytes(info: dict, seconds: float, *, video: bool) -> int:
+def estimate_bytes(info: dict, seconds: float, *, video: bool, max_height: int = 1080) -> int:
     """Rough size of `seconds` of the chosen streams, for progress when ffmpeg downloads."""
     fmts = info.get("formats") or []
     audio_kbps = max((f.get("abr") or 0 for f in fmts if f.get("vcodec") == "none"), default=128) or 128
     video_kbps = 0
     if video:
-        video_kbps = max((f.get("vbr") or f.get("tbr") or 0 for f in fmts if (f.get("height") or 0) <= 1080 and f.get("vcodec") not in (None, "none")), default=2500) or 2500
+        video_kbps = max((f.get("vbr") or f.get("tbr") or 0 for f in fmts if (f.get("height") or 0) <= max_height and f.get("vcodec") not in (None, "none")), default=2500) or 2500
     return int((audio_kbps + video_kbps) * 125 * seconds)
 
 
@@ -312,6 +323,21 @@ class _Watch:
             raise DownloadError(self.reason or "cancelled")
 
 
+ORIGINAL_AUDIO_PREFERENCE = 10  # yt-dlp's language_preference for YouTube's "original (default)" track
+
+
+def _drop_dubbed_audio(info: dict) -> None:
+    """YouTube auto-dubs videos into other languages: one video had 20 AI-dubbed audio tracks
+    (Arabic, Hindi, Russian...) beside the original, all the same size, so "the smallest audio"
+    picked a dub and the transcript and captions came out in Arabic. When the original track is
+    marked, keep only it among the audio-only streams."""
+    formats = info.get("formats") or []
+    audio_only = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    if not any((f.get("language_preference") or -1) >= ORIGINAL_AUDIO_PREFERENCE for f in audio_only):
+        return
+    info["formats"] = [f for f in formats if f not in audio_only or (f.get("language_preference") or -1) >= ORIGINAL_AUDIO_PREFERENCE]
+
+
 def _fetch(
     info: dict,
     out_dir: Path,
@@ -336,6 +362,7 @@ def _fetch(
             on_progress(min(0.99, d.get("downloaded_bytes", 0) / total))
 
     info = copy.deepcopy(info)
+    _drop_dubbed_audio(info)
     browser_cookies = bool(info.pop(BROWSER_COOKIES_KEY, False))
     opts = {**_base_opts(browser_cookies=browser_cookies), "outtmpl": str(out_dir / f"{stem}.%(ext)s"), "format": fmt, "merge_output_format": "mp4", "progress_hooks": [hook]}
     opts["retry_sleep_functions"] = {"http": _backoff, "fragment": _backoff}
@@ -393,14 +420,16 @@ def fetch_audio(info: dict, out_dir: Path, seconds: float, **kw) -> Path:
     return _fetch(info, out_dir, "audio", ANALYSIS_AUDIO, expected_bytes=int(kbps * 125 * (duration or seconds)), **kw)
 
 
-def fetch_section(info: dict, out_dir: Path, stem: str, start_s: float, end_s: float, **kw) -> Path:
+def fetch_section(info: dict, out_dir: Path, stem: str, start_s: float, end_s: float, *, max_height: int = 1080, **kw) -> Path:
     """One HD section of the video (a moment).
 
     Stream-copied rather than re-encoded ("exact" cuts made yt-dlp run a full default-preset
     x264 pass per section, the slowest and most memory-hungry step of an import). The copy
     starts at the keyframe before start_s, but ffmpeg writes an MP4 edit list so the file's
     t=0 is still exactly start_s, and the vertical cut decodes from there frame-accurately."""
-    return _fetch(info, out_dir, stem, SECTION_VIDEO, sections=[(start_s, end_s)], exact=False, expected_bytes=estimate_bytes(info, end_s - start_s, video=True), **kw)
+    fmt = SECTION_VIDEO if max_height >= 1080 else _hd_video(max_height)
+    return _fetch(info, out_dir, stem, fmt, sections=[(start_s, end_s)], exact=False,
+                  expected_bytes=estimate_bytes(info, end_s - start_s, video=True, max_height=max_height), **kw)
 
 
 def fetch_preview(info: dict, out_dir: Path, seconds: float, **kw) -> Path:

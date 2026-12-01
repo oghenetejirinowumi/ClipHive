@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { VideoThumb } from "@/components/clips";
 import { Button, compactInputClass, Icon, Segmented, Select } from "@/components/ui";
 import { api, ApiError, API_URL } from "@/lib/api";
 import { EMOJI_MOTIONS, type CaptionStyle, type EmojiAmount, type EmojiMotion } from "@/lib/captions";
@@ -158,7 +159,7 @@ function MediaTab({ projectId, assets, kinds, beforeServerEdit, onProject, onPla
   async function openLibrary() {
     if (library) return setLibrary(null);
     try {
-      const [clips, imports] = await Promise.all([api<LibraryClip[]>("/api/clips"), api<ImportJob[]>("/api/imports")]);
+      const [clips, imports] = await Promise.all([api<LibraryClip[]>("/api/clips?transcripts=false"), api<ImportJob[]>("/api/imports")]);
       setLibrary({ clips: clips.filter((c) => c.file_path), imports: imports.filter((j) => j.status === "done") });
     } catch {
       onError("Couldn't load your clips.");
@@ -263,7 +264,7 @@ function Tile({ asset, onPlace }: { asset: Asset; onPlace(): void }) {
           // eslint-disable-next-line @next/next/no-img-element
           <img src={url} alt="" className="absolute inset-0 size-full object-cover" draggable={false} />
         ) : (
-          <video src={`${url}#t=0.5`} muted preload="metadata" playsInline className="pointer-events-none absolute inset-0 size-full object-cover" />
+          <VideoThumb src={url} className="pointer-events-none absolute inset-0 size-full object-cover" />
         )}
         {asset.duration != null && (
           <span className="absolute right-1 bottom-1 rounded-sm bg-surface/90 px-1.5 text-fine text-ink tabular-nums">{formatTime(asset.duration)}</span>

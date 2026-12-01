@@ -23,6 +23,11 @@ IMMUTABLE = "public, max-age=31536000, immutable"
 REVALIDATE = "public, no-cache"
 
 
+def is_stamped(name: str) -> bool:
+    """True for a file name unique to one version: it's never rewritten, so it can be kept for good."""
+    return bool(_STAMPED.search(name))
+
+
 class CachedStaticFiles(StaticFiles):
     def __init__(self, *args, max_age: int | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -31,7 +36,7 @@ class CachedStaticFiles(StaticFiles):
     def file_response(self, full_path, stat_result, scope: Scope, status_code: int = 200):
         response = super().file_response(full_path, stat_result, scope, status_code)
         path = os.fspath(full_path)
-        if _STAMPED.search(os.path.basename(path)) or _EDITOR_ASSET.search(path):
+        if is_stamped(os.path.basename(path)) or _EDITOR_ASSET.search(path):
             response.headers["Cache-Control"] = IMMUTABLE
         elif self.max_age:
             response.headers["Cache-Control"] = f"public, max-age={self.max_age}"

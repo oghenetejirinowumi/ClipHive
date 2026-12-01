@@ -103,7 +103,8 @@ export function ClipDialog({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:gap-6 sm:px-6 sm:pb-6">
-          <div className="flex justify-center bg-brand-deep sm:block sm:shrink-0 sm:overflow-hidden sm:rounded-lg">
+          {/* sm: sized to the video, not stretched to the details column, and pinned while it scrolls */}
+          <div className="flex justify-center bg-brand-deep sm:sticky sm:top-4 sm:block sm:shrink-0 sm:self-start sm:overflow-hidden sm:rounded-lg">
             <div className="relative aspect-[9/16] h-[min(56dvh,32rem)] sm:h-auto sm:w-64 lg:w-72" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
               {filePath ? (
                 <video key={filePath} src={`${API_URL}/${filePath}`} controls autoPlay playsInline preload="auto" className="size-full object-contain" />

@@ -30,13 +30,14 @@ from app.services.ai.context_engine import (
     extract_clip_context,
 )
 from app.services.agents.learning import record_feedback
-from app.services.ai.proofreader import proofread_transcript
+from app.services.caption.clip_transcript import transcribe_clip
 from app.services.ai.viral_studio import generate_viral_metadata
 from app.services.caption.ass_generator import ASSGenerator
 from app.services.caption.burner import burn_subtitles
+from app.services.caption.censor import censor_words
 from app.services.caption.fonts import FONTS_DIR
 from app.services.clip.clip_locks import clip_lock
-from app.services.transcribe.whisper_service import transcribe_video
+from app.services.clip.detector import energy_curve
 from app.services.trends.queries import match_clip_to_trends
 from app.services.trends.social_search import SocialSearchUnavailable, find_social_trends
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -65,8 +66,7 @@ def ensure_clip_transcript(clip: Clip, db: Session) -> list[dict]:
     if src and src.is_file():
         try:
             logger.info("Auto-transcribing clip %s from %s", clip.id, src)
-            raw_words = transcribe_video(src)
-            words = proofread_transcript(raw_words)
+            words = transcribe_clip(src, clip.context_json)
             clip.transcript_json = [w.model_dump() for w in words]
             db.commit()
             db.refresh(clip)
@@ -77,12 +77,18 @@ def ensure_clip_transcript(clip: Clip, db: Session) -> list[dict]:
 
 
 @router.get("", response_model=list[ClipRead])
-def list_clips(user: Owner, status: ClipStatus | None = None, db: Session = Depends(get_db)):
-    """Lists clips, optionally filtered by status (e.g. ?status=ready)."""
+def list_clips(user: Owner, status: ClipStatus | None = None, transcripts: bool = True, db: Session = Depends(get_db)):
+    """Lists clips, optionally filtered by status (e.g. ?status=ready).
+
+    ?transcripts=false leaves out each clip's word list: about 87% of the response, and pages
+    that poll this list (the Hub, every 15 s) only need one clip's words, fetched when it's opened."""
     query = db.query(Clip).filter(Clip.user_id == user.id)
     if status:
         query = query.filter(Clip.status == status)
-    return query.order_by(Clip.created_at.desc()).all()
+    clips = query.order_by(Clip.created_at.desc()).all()
+    if transcripts:
+        return clips
+    return [ClipRead.model_validate(c).model_copy(update={"transcript_json": None}) for c in clips]
 
 
 @router.get("/{clip_id}", response_model=ClipRead)
@@ -374,6 +380,7 @@ def process_clip_captioning(
         if not clip or not clip.raw_file_path:
             return False
         local_media(clip.raw_file_path)  # fetched from S3 if this instance doesn't have it
+        explicit_style = style is not None
         if not style and clip.caption_style_id:
             style = (
                 db.query(CaptionStyle)
@@ -405,6 +412,20 @@ def process_clip_captioning(
                 except Exception:
                     context = extract_clip_context(clip, db, platform="tiktok")
                     apply_context_to_clip(clip, db, context)
+
+            # No style asked for: use the one packaging just chose for this clip.
+            if not explicit_style and clip.caption_style_id and clip.caption_style_id != style.id:
+                style = db.get(CaptionStyle, clip.caption_style_id) or style
+            # Packaged before hooks existed (or the model left them out): fill them from the library.
+            if not (clip.context_json or {}).get("text_hook"):
+                from app.services.ai.hooks import fallback_hooks
+
+                filled = dict(clip.context_json or {})
+                spoken = [str(w.get("word", "")) for w in clip.transcript_json or [] if isinstance(w, dict)]
+                filled.update(fallback_hooks(filled.get("event_type") or "", filled.get("creator"), filled.get("game_or_topic"), spoken, seed=clip.id))
+                filled.setdefault("why_clipped", filled.get("agent_reason") or filled.get("summary") or "")
+                clip.context_json = filled
+                db.commit()
 
             hype_words = (
                 context.hype_words
@@ -445,19 +466,41 @@ def process_clip_captioning(
                 ctx["caption_position_y"] = target_pos
                 clip.context_json = ctx
 
+            # Finishing: masked swear words, the text hook, sound effects (each can be off).
+            from app.services.clip import finish
+
+            ctx = dict(clip.context_json or {})
+            switches = finish.options(ctx)
+            words = censor_words(clip.transcript_json) if switches["censor"] else clip.transcript_json
+            sfx_files = []
+            if switches["sfx"]:
+                plan = ctx.get("sfx_plan")
+                if plan is None:
+                    try:
+                        curve = energy_curve(local_media(clip.raw_file_path), clip.duration_s, buckets=max(8, int(clip.duration_s * 2)))
+                    except Exception:
+                        curve = []
+                    plan = finish.plan_sfx(duration=clip.duration_s, event_type=ctx.get("event_type"), mood=ctx.get("mood"),
+                                           words=clip.transcript_json, hype_words=hype_words, curve=curve)
+                    ctx["sfx_plan"] = plan
+                    clip.context_json = ctx
+                sfx_files = finish.sfx_inputs(plan)
+
             generator = ASSGenerator()
             # Style id + time in the name: safe for any style name, and a re-burn after editing
             # a style gets a new URL instead of a stale browser cache.
             stamp = f"clip_{clip.id}_s{style.id}_{int(time.time())}"
             ass_path = STORAGE_SUBS_DIR / f"{stamp}.ass"
             generator.generate(
-                words=clip.transcript_json,
+                words=words,
                 style=spec,
                 clip_start_s=0.0,
                 clip_end_s=clip.duration_s if clip.duration_s > 0 else None,
                 output_file=ass_path,
                 hype_words=hype_words,
                 emoji_ai=True,
+                hook_text=finish.screen_hook(ctx, switches["censor"]) if switches["hook"] else None,
+                hook_seconds=min(finish.HOOK_SECONDS, max(1.0, clip.duration_s / 3)),
             )
 
             final_mp4 = STORAGE_CLIPS_DIR / f"{stamp}.mp4"
@@ -467,6 +510,7 @@ def process_clip_captioning(
                 output_video_path=final_mp4,
                 fonts_dir=FONTS_DIR,
                 emojis=generator.emojis,
+                sfx=sfx_files,
             )
             previous = media_path(clip.file_path) if clip.file_path else None
             if previous and previous.name.startswith(f"clip_{clip.id}_") and previous.parent.resolve() == STORAGE_CLIPS_DIR.resolve() and previous.resolve() != final_mp4.resolve():
@@ -526,6 +570,17 @@ def caption_clip(
 
     if clip.caption_style_id and clip.caption_style_id != style.id:
         record_feedback(db, clip.user_id, clip, *_style_feedback(db, clip.caption_style_id, style.id))
+
+    # Finishing choices are saved on the clip, so every later re-burn keeps them.
+    switches = {k: v for k, v in (("censor", payload.censor), ("hook", payload.hook), ("sfx", payload.sfx)) if v is not None}
+    if switches or payload.text_hook is not None:
+        ctx = dict(clip.context_json or {})
+        if switches:
+            ctx["finish"] = {**(ctx.get("finish") or {}), **switches}
+        if payload.text_hook is not None:
+            ctx["text_hook"] = payload.text_hook.strip()
+        clip.context_json = ctx
+        db.commit()
 
     if async_burn:
         clip.status = ClipStatus.CAPTIONING

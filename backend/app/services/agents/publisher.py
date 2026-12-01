@@ -60,8 +60,11 @@ def next_slot(platform: str, taken_days: set, now_utc: datetime, tz_offset_minut
 
 
 def caption_text(clip: Clip) -> str:
+    """The post's caption: its caption hook (the line written to make people watch and comment),
+    else the title, then the hashtags."""
     tags = " ".join(clip.hashtags or [])
-    return f"{clip.title or ''}\n\n{tags}".strip()
+    lead = str((clip.context_json or {}).get("caption_hook") or "").strip() or clip.title or ""
+    return f"{lead}\n\n{tags}".strip()
 
 
 def _taken_days(db, user_id: int, platform: str, tz_offset_minutes: int) -> set:

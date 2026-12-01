@@ -19,9 +19,8 @@ from app.core.media import local_media
 from app.models.caption_style import CaptionStyle
 from app.models.clip import Clip
 from app.schemas.clip import TranscriptWord
-from app.services.ai.proofreader import proofread_transcript
+from app.services.ai import hooks
 from app.services.caption.styles import seed_preset_styles
-from app.services.transcribe.whisper_service import transcribe_video
 from app.services.trends.queries import latest_scores_query, observed_patterns
 from app.services.trends.trend_engine import normalize_hashtag
 from pydantic import BaseModel, Field, field_validator
@@ -288,6 +287,12 @@ class ClipContext(BaseModel):
     hashtag_sources: list[dict[str, str]] = Field(default_factory=list)
     ai_generated: bool = False
     viral_title: str = Field(description="Punchy, high-CTR title with 1 relevant emoji")
+    # Why it's a clip, and its hooks (see services/ai/hooks.py). Defaults keep older
+    # context_json valid.
+    why_clipped: str = Field(default="", description="What happens and why it's worth posting, in one sentence")
+    hook_type: str = Field(default="", description="Hook format id from the hook library")
+    text_hook: str = Field(default="", description="On-screen hook for the first seconds")
+    caption_hook: str = Field(default="", description="The post's caption line (TikTok description)")
 
     @field_validator("hype_words", "matched_hashtags", mode="before")
     @classmethod
@@ -337,6 +342,8 @@ def _pick_caption_style(
             "Neon",
             "Comedic reaction or meme moment matches Luckiest Guy cyan/magenta glowing pop aesthetic.",
         )
+    if event_type in ("rant", "discussion", "chill_story"):
+        return ("Podcast Bold", "Talking clips read best in heavy caps with the spoken word in yellow.")
     return (
         "Clean",
         "Talking, tutorial, or storytelling matches Poppins clean subtitle bar with smooth line pacing.",
@@ -472,8 +479,12 @@ def _heuristic_extract_context(
         rationale = f"Clean supports a story or explanation; {pattern_summary or 'no pattern sample yet'}."
 
     summary = f"{creator or 'Creator'} in {game} during a {event.replace('_', ' ')} moment ({round(duration)}s)."
+    hook = hooks.fallback_hooks(event, creator, game, [w.word for w in words], seed=clip.id or 0)
+    why = source_info.get("agent_reason") or source_info.get("highlight_reason") or summary
 
     return ClipContext(
+        why_clipped=str(why)[:300],
+        **hook,
         summary=summary,
         game_or_topic=game,
         genre=(
@@ -560,8 +571,9 @@ def extract_clip_context(
             logger.info(
                 f"Transcribing raw clip {clip.id} for context extraction: {clip.raw_file_path}"
             )
-            raw_words = transcribe_video(clip.raw_file_path)
-            words = proofread_transcript(raw_words)
+            from app.services.caption.clip_transcript import transcribe_clip
+
+            words = transcribe_clip(local_media(clip.raw_file_path), {**(source_info or {}), **(clip.context_json or {})})
             clip.transcript_json = [w.model_dump() for w in words]
             db.commit()
         except Exception as e:
@@ -630,12 +642,23 @@ def extract_clip_context(
             "- event_type: 'clutch', 'ace', 'fail', 'reaction', 'rant', 'tip', or 'discussion'.\n"
             "- creator: Creator or streamer name.\n"
             "- energy_score: 0-100 rating based on speech pace, hook intensity, and acoustic excitement.\n"
-            "- suggested_style: Choose 'Punch' (high energy/gaming clutch/shouting), 'Neon' (funny/fails/streamer chaos), or 'Clean' (talking/story/tutorial).\n"
+            "- suggested_style: Choose 'Podcast Bold' (talking, IRL, stories, rants: heavy white caps, yellow spoken word), 'Red Box' (interviews, reactions, drama: white caps, the spoken word on a red box), 'Punch' (high-energy gaming, clutch, shouting), 'Neon' (funny fails, streamer chaos) or 'Clean' (calm tutorial).\n"
             "- style_rationale: 1 short sentence explaining why this caption style fits.\n"
             "- hype_words: 3-6 words from transcript that deserve maximum animated visual pop.\n"
             "- matched_hashtags: 5-6 high-performing tags blending specific game/niche (#valorant, #vct), moment archetype (#clutch), creator, and 1-2 matching trends from the provided list.\n"
-            "- viral_title: Punchy 3-6 word high-CTR title with 1 relevant emoji (e.g. 'HOW HE HIT THIS 1v4 🎯')."
+            "- viral_title: Punchy 3-6 word high-CTR title with 1 relevant emoji (e.g. 'HOW HE HIT THIS 1v4 🎯').\n"
+            "- why_clipped: one sentence for the creator saying what actually happens in the clip and why it's worth posting. Specific, from the transcript (who does or says what), not generic praise.\n"
+            "- hook_type: the id of the hook format below that fits this clip best.\n"
+            "- text_hook: the on-screen text for the first 2-3 seconds, in that format. At most 8 words, at most 1 emoji, no hashtags. Make people stay without spoiling the payoff.\n"
+            "- caption_hook: the post caption (the line under the video on TikTok/Reels/Shorts): one sentence, at most 120 characters, 1-2 emoji, no hashtags. Makes people watch to the end or comment.\n\n"
+            "Hook formats (id, when it fits, examples):\n" + hooks.prompt_block()
         )
+        examples = hooks.viral_examples(db)
+        if examples:
+            system_prompt += (
+                "\n\nTitles of the most-viewed Shorts right now, for tone only (never copy them): "
+                + " | ".join(f'"{t[:90]}"' for t in examples)
+            )
 
         user_content = (
             f"Target Platform: {platform_name}\n"
@@ -658,8 +681,8 @@ def extract_clip_context(
             ],
             response_format={"type": "json_object"},
             temperature=0.7,
-            max_tokens=700,
-            timeout=10,
+            max_tokens=1000,
+            timeout=25,
         )
 
         raw_json = response.choices[0].message.content
@@ -695,6 +718,10 @@ def extract_clip_context(
             hashtag_sources=hashtag_sources,
             ai_generated=True,
             viral_title=data.get("viral_title", f"{source_title[:35]} 🔥"),
+            why_clipped=str(data.get("why_clipped") or source_info.get("agent_reason") or data.get("summary") or "")[:300],
+            hook_type=str(data.get("hook_type") or "") if str(data.get("hook_type") or "") in hooks.BY_ID else "",
+            text_hook=str(data.get("text_hook") or "")[:80],
+            caption_hook=str(data.get("caption_hook") or "")[:200],
         )
 
     except Exception as e:

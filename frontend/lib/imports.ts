@@ -2,6 +2,32 @@
 
 export type Layout = "fill" | "blur";
 
+/**
+ * Clip length choices, as clip_seconds (backend services/clip/lengths.py). Auto (0) makes each
+ * clip as long as its moment needs, 15-60s, so it never stops before the payoff.
+ */
+export const CLIP_LENGTHS = [
+  { value: "0", label: "Auto", short: "Auto" },
+  { value: "30", label: "Up to 30s", short: "30s" },
+  { value: "60", label: "30s–1min", short: "1min" },
+  { value: "180", label: "2–3min", short: "3min" },
+] as const;
+export type ClipLength = (typeof CLIP_LENGTHS)[number]["value"];
+
+/** The choice matching a project's clip_seconds (older projects used 15/30/60 as "about"). */
+export function clipLengthChoice(seconds: number | null | undefined): ClipLength {
+  if (!seconds) return "0";
+  return seconds <= 30 ? "30" : seconds <= 90 ? "60" : "180";
+}
+
+export function clipLengthLabel(seconds: number | null | undefined): string {
+  if (!seconds) return "auto length";
+  if (seconds <= 30) return `up to ${seconds}s`;
+  if (seconds === 60) return "30s–1min";
+  if (seconds === 180) return "2–3min";
+  return `up to ${seconds}s`;
+}
+
 export type ImportJob = {
   id: number;
   source: "twitch" | "kick" | "youtube" | "upload";

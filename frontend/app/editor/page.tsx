@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { DetailSheet, MediaTile } from "@/components/clips";
+import { DetailSheet, MediaTile, VideoThumb } from "@/components/clips";
 import { Badge, Button, buttonClass, Em, Field, Icon, Input, Notice, Panel, SectionLabel, SkyHeader, type IconName } from "@/components/ui";
 import { timeAgo } from "@/lib/agents";
 import { api, ApiError, API_URL } from "@/lib/api";
@@ -80,7 +80,7 @@ function EditorIndex() {
       return;
     }
     api<EditCard[]>("/api/editor/projects").then(setProjects).catch(() => setProjects([]));
-    api<LibraryClip[]>("/api/clips").then((all) => setClips(all.filter((c) => c.file_path))).catch(() => {});
+    api<LibraryClip[]>("/api/clips?transcripts=false").then((all) => setClips(all.filter((c) => c.file_path))).catch(() => {});
     api<ImportJob[]>("/api/imports").then((all) => setImports(all.filter((j) => j.status === "done"))).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipParam]);
@@ -396,7 +396,7 @@ function SourcePicker({
             >
               {it.media &&
                 (it.kind === "video" ? (
-                  <video src={it.media} muted playsInline preload="metadata" className="pointer-events-none size-full object-cover" />
+                  <VideoThumb src={it.media} className="pointer-events-none size-full object-cover" />
                 ) : (
                   // eslint-disable-next-line @next/next/no-img-element -- media comes from the API host
                   <img src={it.media} alt="" loading="lazy" className="size-full object-cover" />

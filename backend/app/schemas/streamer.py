@@ -64,7 +64,7 @@ class CheckResultRead(BaseModel):
 # POST /streamers/{id}/latest-vod
 class LatestVodRequest(BaseModel):
     clip_count: int = Field(default=5, ge=1, le=30)
-    clip_seconds: int = Field(default=30, ge=10, le=90)
+    clip_seconds: int = Field(default=0, ge=0, le=180)  # 0 = Auto: as long as each moment needs (services/clip/lengths.py)
 
 
 # GET /streamers/{id}/videos

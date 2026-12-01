@@ -19,6 +19,7 @@ from app.api.editor import router as editor_router
 from app.api.hub import router as hub_router
 from app.api.imports import router as imports_router
 from app.api.live import router as live_router
+from app.api.posters import router as posters_router
 from app.api.streamers import router as streamers_router
 from app.api.studio import router as studio_router
 from app.api.styles import router as styles_router
@@ -40,6 +41,7 @@ from app.services.agents.scout import scout_loop
 from app.services.trends.scheduler import trend_scheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -150,6 +152,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Compress API responses (JSON shrinks ~5-10x: a clip list with transcripts was 57 KB a poll).
+# Starlette leaves video, audio, images and partial (Range) responses alone, so media is untouched.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 class MediaFiles(CachedStaticFiles):
     """/storage: the local file (with cache headers) when this instance has it, else a redirect
@@ -185,6 +190,7 @@ app.include_router(radar_router, prefix="/api")
 app.include_router(imports_router, prefix="/api")
 app.include_router(downloads_router, prefix="/api")
 app.include_router(hub_router, prefix="/api")
+app.include_router(posters_router, prefix="/api")  # GET /api/posters/storage/...: tile thumbnails
 app.include_router(studio_router, prefix="/api")
 app.include_router(editor_router, prefix="/api")
 app.include_router(agents_router, prefix="/api")

@@ -282,6 +282,36 @@ Video delivery can exceed these bands if users repeatedly download large files.
 Storage is usually cheaper than delivery. Keeping original source videos
 forever is also unnecessary and expensive.
 
+## Data use on the user's connection
+
+Measured 30 November 2026 on real clips and pages. Video processing happens on the server,
+so what costs users mobile data is what their browser downloads or uploads.
+
+| What the user does | Data on their connection |
+| --- | --- |
+| Paste a link (any length of video) | Almost none: the server downloads it. Status refreshes are a few KB, gzipped, only while the tab is visible. |
+| Upload a video | The file's size. 4K phone video is shrunk to 1080p in the browser first (about 1/6 of the size); files over 30 minutes go up as they are. |
+| Browse a grid of clips (Hub, Inbox, projects, editor) | About 20 KB per tile (a poster image). Before posters, about 4 MB per tile: a 12-clip grid measured 51.5 MB, now 0.26 MB. |
+| Watch a clip | The whole clip: median 11 MB per 30 s (3 Mbps), 90th percentile 20 MB, largest 29 MB. Clips are 1080×1920, CRF 22, 160 kbps audio. |
+| Download a clip | The clip again (the download is a separate address, so it isn't served from what was watched). |
+| Scrub a link project in the studio | About 2.6 MB per minute played (a 240p preview). |
+| Keep the Hub open | About 2 KB per 15 s refresh with the lean list (was 28 KB for 58 clips), and nothing while the tab is hidden. |
+
+Server-side downloads (ClipHive's bandwidth in production, the user's own when they run it
+locally) are separate:
+
+- Analysis audio: about 100 MB per hour of Twitch VOD (970 MB for a 9 h 48 m stream).
+- Each clip: its HD section, about 14 MB on average.
+- Live recording: the whole stream at its broadcast bitrate.
+
+Not done yet, by size of saving:
+
+1. A 540p review copy for watching in the app: a median clip would drop from 11 MB to 2.3 MB
+   (79% less). The cost is a second short encode per clip and about 20% more storage. The 1080p
+   file stays the download.
+2. Resumable uploads: today a dropped connection restarts an upload from zero.
+3. Downloading a clip that was just watched downloads it a second time.
+
 ## Source-analysis charge
 
 Final duration alone does not represent the whole job. Finding a 15-second

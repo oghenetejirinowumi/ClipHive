@@ -178,7 +178,7 @@ The Create page provides:
   - Kick
   - Instagram guidance to the Downloader
 - Clip count selection.
-- Clip duration selection.
+- Clip length: Auto (as long as each moment needs, 15-60 s, ending after the payoff), Up to 30s, or 30s-1min.
 - Layout selection.
 - Upload progress reporting.
 - Active import polling.
@@ -237,6 +237,24 @@ The Hub provides:
 The current post action is a frontend simulation and does not yet publish to a social
 platform through a backend posting service.
 
+### Approval Inbox
+
+Clips the agents make wait here for approval. Each one arrives finished: captions
+burned in, a text hook on screen for the first seconds, a few sound effects, and
+swear words masked (f**k). Each tile shows its hook; the popup shows:
+
+- Why it was clipped: what happens, in one sentence.
+- The kind of moment, mood and topic.
+- The hook on screen and its format (story setup, wait for it, reaction, POV, quote,
+  disbelief, fail, hot take, question, relatable, stakes, callout).
+- The post caption with hashtags, and a Copy button.
+- Caption style, and switches for the hook, sound effects and masking (shown when
+  the clip has swearing). A change re-finishes the clip from its clean cut.
+
+Filters narrow the grid by kind of moment, mood, length and hook format. Clips
+that arrived plain (made before clips were finished automatically) can all be
+finished with one button.
+
 ## 3.8 Caption Styles
 
 The Captions page provides:
@@ -275,9 +293,10 @@ The Streamers page provides:
 - Kick support.
 - YouTube support.
 - Live-status presentation.
-
-The current live-status display is demo-derived; a complete live monitoring and
-recording service is not implemented.
+- Live recording: each broadcast is recorded in 10-minute segments, and each
+  segment is clipped by the Producer agent as soon as it's done (transcribed,
+  judged by what's said, cut from setup to payoff, packaged and finished). A
+  quiet segment can give no clips.
 
 ## 3.10 Trends
 

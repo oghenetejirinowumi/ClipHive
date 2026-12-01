@@ -252,6 +252,8 @@ class ASSGenerator:
         output_file: str | Path | None = None,
         hype_words: Sequence[str] = (),
         emoji_ai: bool = False,  # let the AI model pick the emoji (else keyword rules)
+        hook_text: str | None = None,  # on-screen text hook for the first seconds (no emoji)
+        hook_seconds: float = 3.0,
     ) -> str:
         spec = style if isinstance(style, StyleSpec) else StyleSpec.of(style)
         font = ensure_font(spec.font_name) or _ApproxFont(spec.font_name)
@@ -259,7 +261,7 @@ class ASSGenerator:
         hype_set = {h.upper().strip("!?,.") for h in hype_words if h}
 
         clip_words = self._clip_words(words, spec, clip_start_s, clip_end_s, hype_set)
-        events: list[str] = []
+        events: list[str] = self._hook_events(hook_text, spec, font, hook_seconds) if hook_text else []
         groups = self._groups(clip_words, spec, layout)
         for gi, group in enumerate(groups):
             # Nothing may still be on screen when the next phrase starts, or the two overlap.
@@ -273,6 +275,45 @@ class ASSGenerator:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
         return content
+
+    # --- the text hook ---
+    HOOK_SIZE = 60
+    HOOK_TOP = 290  # below the platforms' top bar (search, tabs) on a 1920-tall frame
+    HOOK_MAX_W = 860
+    HOOK_PAD = 22
+
+    def _hook_lines(self, text: str, font) -> list[str]:
+        lines: list[str] = []
+        for word in text.split():
+            candidate = f"{lines[-1]} {word}" if lines else word
+            if lines and font.text_width(candidate, self.HOOK_SIZE) <= self.HOOK_MAX_W - 2 * self.HOOK_PAD:
+                lines[-1] = candidate
+            else:
+                lines.append(word)
+        return lines[:3]
+
+    def _hook_events(self, text: str, spec: StyleSpec, font, seconds: float) -> list[str]:
+        """The TikTok text look: black words on a white rounded box per line, near the top, for
+        the first seconds. Fades in and out; drawn under the captions (layer 0)."""
+        lines = self._hook_lines(text, font)
+        if not lines:
+            return []
+        t0, t1 = seconds_to_ass_time(0.0), seconds_to_ass_time(max(1.0, seconds))
+        size, pad = self.HOOK_SIZE, self.HOOK_PAD
+        line_h = size * 1.28
+        cx = self.canvas_width / 2
+        fade = "\\fad(120,220)"
+        out = []
+        for n, line in enumerate(lines):
+            cy = self.HOOK_TOP + n * (line_h + 6) + line_h / 2
+            w = font.text_width(line, size) + 2 * pad
+            shape = _rounded_rect(cx - w / 2, cy - line_h / 2, cx + w / 2, cy + line_h / 2, 16)
+            out.append(f"Dialogue: 0,{t0},{t1},Default,,0,0,0,,{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&H00&{fade}\\p1}}{shape}{{\\p0}}")
+            out.append(
+                f"Dialogue: 0,{t0},{t1},Default,,0,0,0,,{{\\an5\\pos({cx:.0f},{cy:.0f})\\fn{spec.font_name}\\fs{size}"
+                f"\\b1\\bord0\\shad0\\blur0\\1c&H111111&\\1a&H00&{fade}}}{line}"
+            )
+        return out
 
     # --- words & groups ---
     @staticmethod
@@ -382,7 +423,10 @@ class ASSGenerator:
                 out += self._frame(one, 0, spec, layout, size, start, end, visible=None)
                 continue
             placed = layout.place(texts, hype, lines, size, a)
-            visible = set(range(a + 1)) if anim == AnimationType.REVEAL.value else None
+            # Every word-timed style shows a word only once it's said (the phrase is still laid out
+            # whole, so nothing moves): a caption that shows the line first spoils the punchline
+            # and reads as out of sync. Subtitle guidelines time text to appear when it's spoken.
+            visible = set(range(a + 1))
             out += self._frame(placed, a, spec, layout, size, start, end, visible)
         return out
 

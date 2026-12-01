@@ -202,7 +202,7 @@ export function HashtagResearch() {
     api<TrendStatus>("/api/trends/status", { auth: false })
       .then(setStatus)
       .catch(() => setStatus(null));
-    api<Clip[]>("/api/clips", { auth: false })
+    api<Clip[]>("/api/clips?transcripts=false", { auth: false })
       .then((result) => {
         setClips(result);
         if (result.length) setSelectedClip(String(result[0].id));

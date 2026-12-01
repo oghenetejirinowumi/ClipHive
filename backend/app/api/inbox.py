@@ -1,15 +1,20 @@
 """Approval inbox (clips the agents made, waiting for the creator) and the posting queue."""
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.deps import DbSession, Owner
-from app.models import Clip, ClipStatus, ImportJob, Post, PostStatus
-from app.schemas.agent import ApproveRequest, InboxClip, PostUpdate, RejectRequest, ScheduledPost
+from app.core.daemon_pool import DaemonPool
+from app.core.media import media_exists
+from app.db import SessionLocal
+from app.models import CaptionMode, Clip, ClipStatus, ImportJob, Post, PostStatus
+from app.schemas.agent import ApproveRequest, FinishQueued, InboxClip, PostUpdate, RejectRequest, ScheduledPost
 from app.services.agents import publisher
 from app.services.agents.learning import record_feedback
+from app.services.caption.censor import has_swearing
 
 router = APIRouter(tags=["inbox"])
 
@@ -26,8 +31,10 @@ def _inbox_item(clip: Clip, jobs: dict[int, ImportJob]) -> InboxClip:
     job_id = ctx.get("import_job_id")
     job = jobs.get(job_id) if job_id else None
     item = InboxClip.model_validate(clip)
-    item.reason = ctx.get("agent_reason") or ctx.get("highlight_reason") or ctx.get("style_rationale")
+    # Why it's a clip: the context engine's sentence about what happens, else the agent's note.
+    item.reason = ctx.get("why_clipped") or ctx.get("agent_reason") or ctx.get("highlight_reason")
     item.import_job_id = job_id
+    item.swearing = has_swearing(clip.transcript_json)
     item.source_title = job.title if job else ctx.get("source_title")
     if job:
         item.layout = (job.clip_layouts or {}).get(str(clip.id), job.layout or "fill")
@@ -46,6 +53,52 @@ def inbox(user: Owner, db: DbSession) -> list[InboxClip]:
     job_ids = {(c.context_json or {}).get("import_job_id") for c in clips} - {None}
     jobs = {j.id: j for j in db.query(ImportJob).filter(ImportJob.id.in_(job_ids), ImportJob.user_id == user.id)} if job_ids else {}
     return [_inbox_item(c, jobs) for c in clips]
+
+
+# ---- finishing clips that arrived plain ----
+# Clips made before the agents finished every clip (or while finishing was off) have no
+# context, hooks or captions. This gives them all three, one clip at a time: each is a model
+# call plus an encode, and the live recorder and the producer need the CPU too.
+_finisher = DaemonPool(1, "inbox-finish")
+_queued: set[int] = set()
+_queued_lock = threading.Lock()
+
+
+def is_finished(clip: Clip) -> bool:
+    return clip.caption_mode == CaptionMode.BURNED and bool((clip.context_json or {}).get("text_hook"))
+
+
+def _finish_one(clip_id: int) -> None:
+    from app.api.clips import process_clip_captioning
+
+    try:
+        with SessionLocal() as db:
+            clip = db.get(Clip, clip_id)
+            if clip is None or clip.review_status != "pending" or is_finished(clip) or not clip.raw_file_path:
+                return
+        process_clip_captioning(clip_id, 0, CaptionMode.BURNED)  # 0: the style packaging picks
+    finally:
+        with _queued_lock:
+            _queued.discard(clip_id)
+
+
+@router.post("/inbox/finish", response_model=FinishQueued)
+def finish_plain(user: Owner, db: DbSession) -> FinishQueued:
+    """Queue every plain clip in the inbox for context, hooks, captions and sound effects."""
+    clips = (
+        db.query(Clip)
+        .filter(Clip.user_id == user.id, Clip.review_status == "pending", Clip.status != ClipStatus.FAILED,
+                Clip.raw_file_path.isnot(None))
+        .order_by(Clip.id.desc())
+        .all()
+    )
+    plain = [c.id for c in clips if not is_finished(c) and media_exists(c.raw_file_path)]
+    with _queued_lock:
+        new = [cid for cid in plain if cid not in _queued]
+        _queued.update(new)
+    for cid in new:
+        _finisher.submit(_finish_one, cid)
+    return FinishQueued(queued=len(plain))
 
 
 @router.post("/inbox/{clip_id}/approve", response_model=list[ScheduledPost])

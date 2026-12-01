@@ -84,8 +84,13 @@ class InboxClip(UTCModel):
     reason: str | None = None
     source_title: str | None = None
     import_job_id: int | None = None
+    swearing: bool = False  # the captions have words that masking hides (f**k): show the switch
     # "fill" | "blur" for clips cut from a project (switchable); None for live-recording clips.
     layout: str | None = None
+
+
+class FinishQueued(BaseModel):
+    queued: int  # plain clips now being given context, hooks and captions
 
 
 class ApproveRequest(BaseModel):

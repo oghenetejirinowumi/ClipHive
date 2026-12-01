@@ -77,6 +77,16 @@ PRESET_STYLES: list[dict] = [
         "options": dict(text_color="#FFFFFF", active_text_color="#FFFFFF", box_color="#7C3AED", box_padding=14, box_radius=18, active_scale=106, hype_scale=112, outline_width=0, shadow_depth=4, shadow_opacity=50, blur=1, words_per_line=3, position_y=68),
     },
     {
+        "name": "Red Box",
+        "category": "Viral",
+        "description": "Heavy white caps with a black outline; the spoken word sits on a red box. The interview and talk-clip look.",
+        "font_name": "Montserrat 900",
+        "font_size": 92,
+        "uppercase": True,
+        "animation_type": A.HIGHLIGHT_BOX,
+        "options": dict(text_color="#FFFFFF", active_text_color="#FFFFFF", box_color="#E3262F", box_padding=12, box_radius=12, active_scale=104, hype_scale=110, outline_width=6, shadow_depth=4, shadow_opacity=70, words_per_line=3, position_y=68),
+    },
+    {
         "name": "Green Box",
         "category": "Viral",
         "description": "Bold caps on a lime highlight box with dark text.",

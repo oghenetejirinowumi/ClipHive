@@ -1,6 +1,8 @@
 """Stream monitor: the background loop of the Clip Factory.
 
-Every LIVE_POLL_INTERVAL_S it checks each active streamer. When one goes live it records the
+Off by default (STREAM_MONITOR_ENABLED): users start recordings themselves with "Record now"
+(start_recording(force=True)), which works without the loop. When it's on:
+every LIVE_POLL_INTERVAL_S it checks each active streamer. When one goes live it records the
 whole broadcast (one `streams` row) as gapless SEGMENT_MINUTES segments. Each segment is scored
 and cut as soon as it completes, so clips reach the caption pipeline (`clips` rows with
 status='processing') while the stream is still going. Recording ends when the stream ends, the
@@ -18,10 +20,9 @@ from app.config import settings
 from app.core.media import MediaError, probe, storage_root
 from app.db import SessionLocal
 from app.models import Clip, Stream, Streamer, StreamStatus
-from app.services.clip.detector import find_highlights
+from app.services.agents.producer import ProducerJob, run_producer
 from app.services.ingest import monitor
 from app.services.ingest.downloader import IngestError
-from app.services.ingest.pipeline import cut_and_handoff
 from app.services.ingest.recorder import Segment, record_broadcast
 
 logger = logging.getLogger("cliphive.monitor")
@@ -172,8 +173,12 @@ def _record(streamer_id: int, stream_row_id: int, key: tuple[int, str], live_tit
     max_seconds = settings.max_stream_hours * 3600 or None
     pending: list[Future] = []
 
+    # What the producer knows about the source: the context engine and title writer use it.
+    source_ctx = {"source": str(getattr(platform, "value", platform)), "source_title": live_title or f"{username} live",
+                  "creator": username, "stream_id": stream_row_id}
+
     def on_segment(segment: Segment) -> None:
-        pending.append(_cutter.submit(_cut_segment, stream_row_id, user_id, title, segment))
+        pending.append(_cutter.submit(_cut_segment, stream_row_id, user_id, title, source_ctx, segment))
 
     logger.info("Recording %s/%s (stream %s) in %s-minute segments", platform, username, stream_row_id, settings.segment_minutes)
     started = time.monotonic()
@@ -191,18 +196,22 @@ def _record(streamer_id: int, stream_row_id: int, key: tuple[int, str], live_tit
     _set_status(stream_row_id, StreamStatus.PROCESSED if count else StreamStatus.FAILED)
 
 
-def _cut_segment(stream_row_id: int, user_id: int, title: str, segment: Segment) -> None:
+def _cut_segment(stream_row_id: int, user_id: int, title: str, source_ctx: dict, segment: Segment) -> None:
+    """Clip one finished segment the same way as an import: the producer transcribes it, picks the
+    moments worth posting (none if nothing happens), cuts each from its setup to its payoff, and
+    packages and finishes it (context, hooks, captions)."""
     try:
         duration, has_video = probe(segment.path)
         if not has_video or duration < 5:
             return
-        moments = find_highlights(segment.path, duration, settings.segment_clip_count, settings.segment_clip_seconds)
         with SessionLocal() as db:
             already = db.query(Clip).filter(Clip.stream_id == stream_row_id).count()
-        clip_ids = cut_and_handoff(
-            segment.path, moments, user_id=user_id, title=title, name=f"stream_{stream_row_id}",
-            stream_id=stream_row_id, offset_s=segment.start_s, first_number=already + 1,
-        )
+        clip_ids = run_producer(ProducerJob(
+            job_id=None, user_id=user_id, src=segment.path, duration=duration, count=settings.segment_clip_count,
+            clip_seconds=settings.segment_clip_seconds, layout="blur", title=title, source_ctx=source_ctx,
+            brief={"origin": "live"}, first_number=already + 1,
+            stream_id=stream_row_id, offset_s=segment.start_s, name=f"stream_{stream_row_id}",
+        ))
         logger.info("Stream %s segment %d → %d clips", stream_row_id, segment.index + 1, len(clip_ids))
     except Exception:
         logger.exception("Cutting stream %s segment %d failed", stream_row_id, segment.index + 1)

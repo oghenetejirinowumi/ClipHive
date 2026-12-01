@@ -3,10 +3,9 @@
 import { useEffect, useState } from "react";
 import { Button, Icon, Panel, Segmented } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { ACTIVE_STATUSES, type ImportJob } from "@/lib/imports";
+import { ACTIVE_STATUSES, CLIP_LENGTHS, clipLengthChoice, type ClipLength, type ImportJob } from "@/lib/imports";
 
 const COUNTS = ["3", "5", "10"] as const;
-const LENGTHS = ["15", "30", "60"] as const;
 
 type Taste = { starred: number; learning: boolean };
 
@@ -16,9 +15,7 @@ type Taste = { starred: number; learning: boolean };
  */
 export function MoreClips({ job, onFinished, compact = false }: { job: ImportJob; onFinished: (added: number, job: ImportJob) => void; compact?: boolean }) {
   const [count, setCount] = useState<(typeof COUNTS)[number]>("5");
-  const [length, setLength] = useState<(typeof LENGTHS)[number]>(
-    (LENGTHS.find((l) => Number(l) === job.clip_seconds) ?? "30") as (typeof LENGTHS)[number],
-  );
+  const [length, setLength] = useState<ClipLength>(clipLengthChoice(job.clip_seconds));
   const [running, setRunning] = useState<ImportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [taste, setTaste] = useState<Taste | null>(null);
@@ -69,7 +66,7 @@ export function MoreClips({ job, onFinished, compact = false }: { job: ImportJob
         <p className="text-meta text-ink-muted" aria-live="polite">{status}</p>
         <div className="flex items-center gap-2">
           <Segmented compact label="How many" value={count} onChange={setCount} options={COUNTS.map((c) => ({ value: c, label: c }))} />
-          <Segmented compact label="Clip length" value={length} onChange={setLength} options={LENGTHS.map((l) => ({ value: l, label: `${l}s` }))} />
+          <Segmented compact label="Clip length" value={length} onChange={setLength} options={[...CLIP_LENGTHS]} />
         </div>
         <Button size="xs" className="w-full" loading={Boolean(running)} disabled={Boolean(running)} onClick={start}>
           <Icon name="sparkles" className="size-5" /> Find {count} more
@@ -88,7 +85,7 @@ export function MoreClips({ job, onFinished, compact = false }: { job: ImportJob
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <Segmented label="How many" value={count} onChange={setCount} options={COUNTS.map((c) => ({ value: c, label: `${c} clips` }))} />
-        <Segmented label="Clip length" value={length} onChange={setLength} options={LENGTHS.map((l) => ({ value: l, label: `${l}s` }))} />
+        <Segmented label="Clip length" value={length} onChange={setLength} options={[...CLIP_LENGTHS]} />
         <Button loading={Boolean(running)} disabled={Boolean(running)} onClick={start}>
           <Icon name="sparkles" className="size-5" /> Generate
         </Button>

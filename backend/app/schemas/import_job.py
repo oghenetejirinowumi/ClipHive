@@ -11,7 +11,7 @@ from app.schemas.common import ORMModel
 class ImportLinkRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     clip_count: int = Field(default=5, ge=1, le=30)
-    clip_seconds: int = Field(default=30, ge=10, le=90)
+    clip_seconds: int = Field(default=0, ge=0, le=180)  # 0 = Auto: as long as each moment needs (services/clip/lengths.py)
     layout: Literal["fill", "blur"] = "blur"
 
 
@@ -38,7 +38,7 @@ class ImportRead(ORMModel):
 # POST /api/imports/{id}/more
 class MoreClipsRequest(BaseModel):
     count: int = Field(default=5, ge=1, le=10)
-    clip_seconds: int | None = Field(default=None, ge=10, le=90)  # None keeps the project's length
+    clip_seconds: int | None = Field(default=None, ge=0, le=180)  # None keeps the project's length; 0 = Auto
 
 
 # POST /api/downloads/instagram

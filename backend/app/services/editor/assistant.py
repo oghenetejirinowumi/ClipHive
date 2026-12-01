@@ -190,7 +190,7 @@ def _apply(timeline: Timeline, name: str, args: dict[str, Any]) -> tuple[Timelin
         asset = timeline.asset(args["asset_id"])
         if not asset or asset.kind != "video" or not asset.duration:
             raise ops.EditError(f"{args['asset_id']} isn't a video.")
-        found = _highlights(ops.asset_path(asset), asset.duration, max(1, min(10, args.get("count") or 3)), max(5, min(90, args.get("seconds") or 15)))
+        found = _highlights(ops.asset_path(asset), asset.duration, max(1, min(10, args.get("count") or 3)), max(5, min(180, args.get("seconds") or 15)))
         return timeline, json.dumps(found), False
     if name == "auto_sfx":
         result = sfx.auto(timeline, args.get("intensity") or "normal", loudness=sfx.file_loudness)

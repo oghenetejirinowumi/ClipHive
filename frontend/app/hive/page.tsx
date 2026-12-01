@@ -8,6 +8,7 @@ import { Button, Em, Icon, Panel, SectionLabel, Segmented, SkyHeader, StatusBadg
 import { api } from "@/lib/api";
 import { AGENT_LABEL, AGENT_ROLE, timeAgo, type AgentKind, type AgentRun } from "@/lib/agents";
 import { cn, cssVars } from "@/lib/cn";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 const TEAM: AgentKind[] = ["command", "scout", "producer", "publisher"];
 
@@ -55,9 +56,8 @@ export default function HivePage() {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
   }, [load]);
+  useVisibleInterval(load, 5000);
 
   function showBee(kind: AgentKind) {
     setFilter((f) => (f === kind ? "all" : kind));

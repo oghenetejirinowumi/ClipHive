@@ -16,10 +16,13 @@ logger = logging.getLogger(__name__)
 LOW_CONFIDENCE_THRESHOLD = 0.65
 
 
-def proofread_transcript(words: Sequence[TranscriptWord]) -> list[TranscriptWord]:
+def proofread_transcript(words: Sequence[TranscriptWord], glossary: Sequence[str] = ()) -> list[TranscriptWord]:
     """
     Proofreads transcript words using an LLM (gpt-4o-mini) when available.
     Only uncertain words are touched, and corrected words preserve original time spans.
+    `glossary`: names and words from this video, the spellings to use when an uncertain word
+    sounds like one. (Given here, after transcription: in Whisper's own prompt, names made it
+    repeat them instead of transcribing; see services/caption/clip_transcript.py.)
     """
     if not words:
         return []
@@ -39,19 +42,23 @@ def proofread_transcript(words: Sequence[TranscriptWord]) -> list[TranscriptWord
         flagged_summary = [f"word #{idx}: '{w.word}' (confidence {w.confidence:.2f})" for idx, w in enumerate(word_list) if w.confidence < LOW_CONFIDENCE_THRESHOLD]
 
         system_prompt = (
-            "You are a subtitle proofreader for short-form gaming and livestream clips.\n"
-            "Speech recognition often mishears words over loud game sounds or background music.\n"
+            "You are a subtitle proofreader for short-form clips from streams, podcasts and interviews.\n"
+            "Speech recognition often mishears accented speech, names, and words over game sounds or music.\n"
             "Rules:\n"
             "- Only propose corrections for uncertain words that clearly sound similar to what was actually said in context.\n"
             "- NEVER change slang (e.g., clutch, diff, bro, gg, pog, cap, rizz).\n"
+            "- NEVER turn Nigerian English or Pidgin into standard English: 'I no get money', 'e don do', 'abeg', "
+            "'wahala', 'na', 'dey', 'sha', 'sef', 'oya', 'omo', 'abi', 'wetin' are correct as said. Do fix a word "
+            "that was misheard as standard English when the speaker clearly said one of these.\n"
             "- NEVER censor, formalize, or rewrite sentences.\n"
             "- If a word is correct or you are unsure, leave it alone.\n"
             "Output JSON: {\"corrections\": [{\"index\": int, \"original\": str, \"replacement\": str}]}"
         )
 
         user_content = (
-            f"Full Transcript:\n\"{full_text}\"\n\n"
-            f"Uncertain words:\n" + "\n".join(flagged_summary[:15])
+            (f"Names and words in this video (use these spellings): {', '.join(list(glossary)[:60])}\n\n" if glossary else "")
+            + f"Full Transcript:\n\"{full_text}\"\n\n"
+            + "Uncertain words:\n" + "\n".join(flagged_summary[:15])
         )
 
         response = client.chat.completions.create(

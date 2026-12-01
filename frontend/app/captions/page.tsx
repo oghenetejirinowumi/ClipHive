@@ -440,7 +440,7 @@ function CaptionsInner() {
                         <CaptionPreview
                           style={{ ...draftOf(style), options: { ...style.options, words_per_line: 3, max_lines: 1 } }}
                           words={toWords("No way that was")}
-                          activeIndex={1}
+                          activeIndex={2}
                           zoom={2.2}
                         />
                       </div>

@@ -4,7 +4,8 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { Icon, type IconName } from "./Icon";
 
-export type SegmentedOption<T extends string> = { value: T; label: ReactNode; icon?: IconName };
+/** `short` replaces the label on phones, so four options still fit side by side. */
+export type SegmentedOption<T extends string> = { value: T; label: ReactNode; short?: ReactNode; icon?: IconName };
 
 /**
  * Pill toggle for 2–4 mutually exclusive views (platform, preview mode…). The brand pill
@@ -63,12 +64,19 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             className={cn(
               "relative z-10 inline-flex items-center justify-center gap-2 rounded-full font-medium whitespace-nowrap transition-colors duration-(--motion-fast)",
-              compact ? "h-9 px-3 text-meta" : "h-12 px-5 text-base",
+              compact ? "h-9 px-3 text-meta" : cn("h-12 text-base", o.short ? "px-3 sm:px-5" : "px-5"),
               active ? "text-on-brand" : "text-ink-muted hover:text-ink",
             )}
           >
             {o.icon && <Icon name={o.icon} className="size-5" />}
-            {o.label}
+            {o.short ? (
+              <>
+                <span className="sm:hidden">{o.short}</span>
+                <span className="max-sm:hidden">{o.label}</span>
+              </>
+            ) : (
+              o.label
+            )}
           </button>
         );
       })}

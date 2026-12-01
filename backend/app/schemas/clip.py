@@ -47,6 +47,11 @@ class CaptionRequest(BaseModel):
     style_id: int
     caption_mode: CaptionMode = CaptionMode.BURNED
     position_y: int | None = Field(default=None, ge=8, le=92)
+    # Finishing switches (services/clip/finish.py); None keeps the clip's current choice.
+    censor: bool | None = None  # mask swear words in the captions ("f**k")
+    hook: bool | None = None  # the text hook on screen for the first seconds
+    sfx: bool | None = None  # sound effects
+    text_hook: str | None = Field(default=None, max_length=80)  # replace the hook's words
 
 
 class ClipRead(ORMModel):

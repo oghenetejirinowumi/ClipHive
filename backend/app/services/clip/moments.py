@@ -3,7 +3,8 @@
 Loudness finds shouting, but plenty of the best stream moments aren't loud: a deadpan line, a
 story with a punchline, a whole room laughing quietly, "wait... what?". `speech_candidates`
 scores every window of a transcript by the cues an editor listens for (laughter, disbelief,
-swearing, repeated words, a sudden burst of fast talk) and proposes the best non-overlapping
+swearing, a strong opinion or a story starting, repeated words, a sudden burst of fast talk) and
+proposes the best non-overlapping
 ones, each with a reason the producer can read.
 
 `refine_bounds` keeps cuts out of the middle of speech: a start inside a sentence moves back to
@@ -34,6 +35,8 @@ CUES: list[tuple[str, re.Pattern[str], float]] = [
     ("rage", re.compile(r"\b(?:are you kidding me|i hate|why (?:would|did) (?:you|he|she|they)|this game|i'?m done|unbelievable)\b"), 2.0),
     ("swearing", re.compile(r"\b(?:fuck\w*|shit\w*|damn|bitch\w*|hell no)\b"), 1.2),
     ("reaction", re.compile(r"\b(?:bro+|yo+|nah+|wait+|dude|oh no+|oh my|chat)\b"), 0.8),
+    # Quiet moments worth a clip: a strong opinion, a confession, the start of a story or a lesson.
+    ("opinion", re.compile(r"\b(?:the truth is|unpopular opinion|hot take|controversial|i disagree|nobody talks about|people don'?t (?:know|realise|realize|understand)|the problem (?:is|with)|here'?s the thing|let me tell you|to be honest|i regret|biggest mistake|you won'?t believe|i'?ll never forget|i remember when|story time|the reason (?:why|is)|the secret)\b"), 1.5),
 ]
 REPEAT_WEIGHT = 2.0  # "no no no", "go go go"
 BURST_WEIGHT = 2.0  # talking much faster than usual
@@ -219,6 +222,56 @@ def refine_bounds(
         if min_len <= new_end - start <= max_len:
             return start, round(new_end, 2)
         return start, end
+    return round(new_start, 2), round(new_end, 2)
+
+
+BLOCK_GAP_S = 1.2  # a silence this long ends a stretch of talk (one exchange, one story beat)
+REACTION_S = 1.5  # after the last word, let the laugh or reaction land
+
+
+def complete_moment(
+    start: float,
+    end: float,
+    words: Sequence[TranscriptWord],
+    *,
+    min_len: float,
+    max_len: float,
+    duration: float | None = None,
+) -> tuple[float, float]:
+    """Stretch a detected moment so it holds the whole exchange, not a fixed window of it.
+
+    Detectors find the peak (the shout, the laugh) and put a fixed-length window around it, which
+    often starts after the setup or stops before the payoff. Talk comes in stretches separated by
+    real silences (BLOCK_GAP_S): the clip starts where the stretch holding its start begins and
+    ends where the stretch holding its end finishes, plus a beat for the reaction. Each side
+    only moves while the clip stays within max_len; a clip under min_len takes in the next
+    stretch. refine_bounds then lands both cuts on sentence edges."""
+    near = [w for w in words if start - max_len <= w.start <= end + max_len]
+    if not near:
+        return start, end
+    blocks: list[list[TranscriptWord]] = [[near[0]]]
+    for a, b in zip(near, near[1:]):
+        if b.start - a.end >= BLOCK_GAP_S:
+            blocks.append([])
+        blocks[-1].append(b)
+    spans = [(b[0].start, b[-1].end) for b in blocks]
+    limit = duration if duration is not None else float("inf")
+
+    new_start, new_end = start, end
+    for s, e in spans:
+        if s < start <= e + BLOCK_GAP_S / 2 and end - s <= max_len:  # starts mid-stretch: take its setup
+            new_start = max(0.0, s - 0.25)
+        if s - BLOCK_GAP_S / 2 <= end < e and e - new_start <= max_len:  # ends mid-stretch: finish it
+            new_end = min(limit, e + REACTION_S)
+    # Too short to make sense alone: take in the next stretch if it fits.
+    if new_end - new_start < min_len:
+        following = [(s, e) for s, e in spans if s >= new_end]
+        if following and following[0][1] + REACTION_S - new_start <= max_len:
+            new_end = min(limit, following[0][1] + REACTION_S)
+        else:
+            new_end = min(limit, new_start + min_len)
+    if new_end - new_start > max_len:
+        new_end = new_start + max_len
     return round(new_start, 2), round(new_end, 2)
 
 

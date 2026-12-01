@@ -223,12 +223,19 @@ def extract_speech_audio(
 
 
 def _segment_confidence(segments: list[dict], start: float) -> float:
-    """Groq gives no per-word probability, so use the enclosing segment's average log-prob."""
+    """Groq gives no per-word probability, so use the enclosing segment's average log-prob.
+    A segment Whisper's own decoder would reject is 0: text that compresses too well
+    (compression_ratio > 2.4: a loop like "Zip3 Zip3 Zip3"), or likely no speech
+    (no_speech_prob > 0.6 with avg_logprob < -1). These are openai/whisper's thresholds."""
     import math
 
     for seg in segments:
         if seg.get("start", 0) <= start <= seg.get("end", 0) + 0.05:
             logprob = seg.get("avg_logprob")
+            if float(seg.get("compression_ratio") or 0) > 2.4:
+                return 0.0
+            if logprob is not None and float(seg.get("no_speech_prob") or 0) > 0.6 and float(logprob) < -1.0:
+                return 0.0
             if logprob is not None:
                 return round(min(1.0, max(0.0, math.exp(float(logprob)))), 2)
     return 0.9
@@ -375,7 +382,9 @@ def transcribe_with_openai(
     return words
 
 
-def transcribe_full(file_path: str | Path, max_seconds: float | None = None) -> list[TranscriptWord] | None:
+def transcribe_full(
+    file_path: str | Path, max_seconds: float | None = None, vocabulary: Sequence[str] = GAMING_VOCABULARY
+) -> list[TranscriptWord] | None:
     """One transcript of a whole source (for finding moments by what's said): Groq when its key
     is set, else OpenAI. None when neither is configured (local Whisper is too slow for hours of
     audio) or the source is longer than FULL_TRANSCRIPT_MAX_MINUTES."""
@@ -384,11 +393,11 @@ def transcribe_full(file_path: str | Path, max_seconds: float | None = None) -> 
         return None
     if settings.groq_api_key:
         try:
-            return transcribe_with_groq(file_path, max_seconds=max_seconds)
+            return transcribe_with_groq(file_path, max_seconds=max_seconds, vocabulary=vocabulary)
         except Exception as e:
             logger.warning(f"Groq full transcript failed ({e}), trying OpenAI")
     if settings.openai_api_key:
-        return transcribe_with_openai(file_path, max_seconds=max_seconds)
+        return transcribe_with_openai(file_path, max_seconds=max_seconds, vocabulary=vocabulary)
     return None
 
 
@@ -396,6 +405,7 @@ def transcribe_video(
     file_path: str | Path,
     provider: str = "auto",
     language: str | None = "en",
+    vocabulary: Sequence[str] = GAMING_VOCABULARY,
 ) -> list[TranscriptWord]:
     """
     Main transcription entrypoint.
@@ -410,13 +420,13 @@ def transcribe_video(
             logger.warning(f"AssemblyAI failed ({e}), falling back to faster-whisper")
     elif provider in ("auto", "groq") and settings.groq_api_key:
         try:
-            return transcribe_with_groq(file_path, language=language)
+            return transcribe_with_groq(file_path, language=language, vocabulary=vocabulary)
         except Exception as e:
             logger.warning(f"Groq transcription failed ({e}), falling back to faster-whisper")
     if provider in ("auto", "openai") and settings.openai_api_key:
         try:
-            return transcribe_with_openai(file_path, language=language)
+            return transcribe_with_openai(file_path, language=language, vocabulary=vocabulary)
         except Exception as e:
             logger.warning(f"OpenAI transcription failed ({e}), falling back to faster-whisper")
 
-    return transcribe_with_faster_whisper(file_path, language=language)
+    return transcribe_with_faster_whisper(file_path, language=language, vocabulary=vocabulary)

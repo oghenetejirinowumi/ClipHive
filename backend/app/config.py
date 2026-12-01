@@ -24,15 +24,20 @@ class Settings(BaseSettings):
     twitch_client_id: str = ""
     twitch_client_secret: str = ""
     live_poll_interval_s: int = 60
-    # Stream monitor: polls active streamers and records each live broadcast start to finish,
-    # split into gapless segments that are clipped as soon as each one completes.
-    stream_monitor_enabled: bool = True
+    # Stream monitor: polls active streamers and records each live broadcast automatically. Off:
+    # users pick what gets recorded ("Record now" on /streamers), and constant live checks get the
+    # server's IP blocked. A recording is split into gapless segments, each clipped as it completes.
+    stream_monitor_enabled: bool = False
     segment_minutes: int = 10
     max_stream_hours: float = 12  # safety stop for one broadcast; 0 = record until it ends
     recording_workers: int = 3  # broadcasts recorded at the same time
-    segment_clip_count: int = 3  # clips cut from each segment
-    segment_clip_seconds: int = 30
+    segment_clip_count: int = 3  # clips cut from each segment (at most; fewer if it's quiet)
+    segment_clip_seconds: int = 0  # 0 = Auto: as long as each moment needs, 15-60 s
     keep_recordings: bool = False  # delete each segment once its clips are cut
+    # Every clip the agents make arrives finished: captions burned in, a text hook for the first
+    # seconds, a few sound effects, swear words masked (each switchable per clip). Off = clean
+    # cuts, captioned later in the Caption Studio.
+    finish_clips: bool = True
 
     # Link / upload imports (VOD-first: we process files offline, never record 24/7)
     ffmpeg_path: str = (
@@ -106,7 +111,9 @@ class Settings(BaseSettings):
     # Groq (optional): fast hosted Whisper + LLM. Empty key = local faster-whisper and
     # loudness-only highlights, exactly as before.
     groq_api_key: str = ""
-    groq_transcribe_model: str = "whisper-large-v3-turbo"
+    # Full large-v3, not turbo: turbo cuts the decoder from 32 layers to 4, and accented speech
+    # (Nigerian English, Pidgin) is where that costs most. Still seconds per clip on Groq.
+    groq_transcribe_model: str = "whisper-large-v3"
     groq_chat_model: str = "openai/gpt-oss-20b"
     # Re-rank loudness candidates by what is said in them (needs GROQ_API_KEY).
     ai_highlights_enabled: bool = True

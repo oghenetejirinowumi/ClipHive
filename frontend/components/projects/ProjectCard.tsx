@@ -5,14 +5,14 @@ import { useState, type ReactNode } from "react";
 import { DetailSheet, MediaTile } from "@/components/clips";
 import { Button, buttonClass, Icon } from "@/components/ui";
 import { API_URL, friendly } from "@/lib/api";
-import { ACTIVE_STATUSES, formatTime, projectTitle, SOURCE_LABEL, STEP_LABEL, type ImportJob } from "@/lib/imports";
+import { ACTIVE_STATUSES, clipLengthLabel, formatTime, projectTitle, SOURCE_LABEL, STEP_LABEL, type ImportJob } from "@/lib/imports";
 
 /** One line on where a project stands: progress, failure or its clips. */
 function statusLine(job: ImportJob): string {
   if (ACTIVE_STATUSES.has(job.status)) return `${STEP_LABEL[job.status]} ${job.progress}%`;
   if (job.status === "failed") return "Failed";
   const n = job.clip_ids.length;
-  return `${n} clip${n === 1 ? "" : "s"} · ${job.clip_seconds}s each`;
+  return `${n} clip${n === 1 ? "" : "s"} · ${clipLengthLabel(job.clip_seconds)}`;
 }
 
 /** A project in a list, as a library tile: thumbnail, length, source, title and status. */
@@ -103,7 +103,7 @@ export function ProjectDialog({
           {job.status === "done" && job.error && <p className="text-base text-ink-muted">{friendly(job.error)}</p>}
 
           <p className="text-base text-ink-muted">
-            {job.status === "done" ? `${clipCount} clip${clipCount === 1 ? "" : "s"} · ${job.clip_seconds}s each` : `${job.clip_count} × ${job.clip_seconds}s requested`}
+            {job.status === "done" ? `${clipCount} clip${clipCount === 1 ? "" : "s"} · ${clipLengthLabel(job.clip_seconds)}` : `${job.clip_count} clips requested · ${clipLengthLabel(job.clip_seconds)}`}
           </p>
 
           {children}

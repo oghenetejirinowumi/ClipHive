@@ -111,7 +111,7 @@ def test_auto_transcription_on_empty(test_setup, monkeypatch, tmp_path):
         TranscriptWord(word="Whisper", start=0.6, end=1.2, confidence=0.9),
     ]
 
-    monkeypatch.setattr("app.api.clips.transcribe_video", lambda p: fake_words)
+    monkeypatch.setattr("app.api.clips.transcribe_clip", lambda p, context=None: fake_words)
 
     clip = Clip(
         user_id=user.id,

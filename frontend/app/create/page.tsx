@@ -7,9 +7,10 @@ import { ProjectDialog, ProjectTile } from "@/components/projects/ProjectCard";
 import { Badge, Button, Em, Icon, Notice, Panel, SectionLabel, Segmented, SkyHeader } from "@/components/ui";
 import { api, ApiError, apiUrl, GENERIC_ERROR, userMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { ACTIVE_STATUSES as ACTIVE, SOURCE_LABEL, type ImportJob, type Layout } from "@/lib/imports";
+import { ACTIVE_STATUSES as ACTIVE, CLIP_LENGTHS, SOURCE_LABEL, type ClipLength, type ImportJob, type Layout } from "@/lib/imports";
 import { getToken } from "@/lib/session";
 import { shrinkForUpload } from "@/lib/shrinkVideo";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 // Mirrors backend services/ingest/sources.py, for instant feedback while typing.
 function detect(url: string): "twitch" | "kick" | "youtube" | "instagram" | null {
@@ -55,7 +56,7 @@ function uploadWithProgress(file: File, clipCount: number, clipSeconds: number, 
 export default function CreatePage() {
   const [url, setUrl] = useState("");
   const [clipCount, setClipCount] = useState<"3" | "5" | "10" | "20">("5");
-  const [clipSeconds, setClipSeconds] = useState<"15" | "30" | "60">("30");
+  const [clipSeconds, setClipSeconds] = useState<ClipLength>("0");
   const [layout, setLayout] = useState<Layout>("blur");
   const [jobs, setJobs] = useState<ImportJob[]>([]);
   const [openJobId, setOpenJobId] = useState<number | null>(null);
@@ -84,11 +85,7 @@ export default function CreatePage() {
 
   // Poll while anything is still processing.
   const anyActive = jobs.some((j) => ACTIVE.has(j.status));
-  useEffect(() => {
-    if (!anyActive) return;
-    const t = setInterval(load, 2000);
-    return () => clearInterval(t);
-  }, [anyActive, load]);
+  useVisibleInterval(load, 2000, anyActive); // a long VOD can take an hour: not while the tab is hidden
 
   async function submitLink(e: FormEvent) {
     e.preventDefault();
@@ -284,11 +281,7 @@ export default function CreatePage() {
               label="Clip length"
               value={clipSeconds}
               onChange={setClipSeconds}
-              options={[
-                { value: "15", label: "15s" },
-                { value: "30", label: "30s" },
-                { value: "60", label: "60s" },
-              ]}
+              options={[...CLIP_LENGTHS]}
             />
           </div>
           <div className="space-y-2">

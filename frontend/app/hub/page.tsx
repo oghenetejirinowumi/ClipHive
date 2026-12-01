@@ -9,6 +9,7 @@ import { Badge, Button, buttonClass, Em, Icon, Notice, Panel, SectionLabel, SkyH
 import { api, API_URL, ApiError } from "@/lib/api";
 import { formatSlot, PLATFORM_LABEL, tzOffsetMinutes, type ScheduledPost } from "@/lib/agents";
 import { usePersistentState } from "@/lib/usePersistentState";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 type Clip = {
   id: number;
@@ -64,7 +65,7 @@ export default function HubPage() {
 
   const load = useCallback(async () => {
     try {
-      const [c, p] = await Promise.all([api<Clip[]>("/api/clips", { auth: false }), api<ScheduledPost[]>("/api/posts")]);
+      const [c, p] = await Promise.all([api<Clip[]>("/api/clips?transcripts=false", { auth: false }), api<ScheduledPost[]>("/api/posts")]);
       setClips(c.filter((x) => x.review_status !== "rejected"));
       setPosts(p);
     } catch (err) {
@@ -74,9 +75,18 @@ export default function HubPage() {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 15000); // captions finish burning and posts come due in the background
-    return () => clearInterval(t);
   }, [load]);
+  useVisibleInterval(load, 15000); // captions finish burning and posts come due in the background
+
+  // The list leaves out transcripts (most of its size, re-sent every 15 s); fetch the open
+  // clip's words once instead. Absent = still loading, null = none saved.
+  const [words, setWords] = useState<Record<number, Clip["transcript_json"]>>({});
+  useEffect(() => {
+    if (openId == null || openId in words) return;
+    api<Clip>(`/api/clips/${openId}`)
+      .then((c) => setWords((w) => ({ ...w, [openId]: c.transcript_json ?? null })))
+      .catch(() => setWords((w) => ({ ...w, [openId]: null })));
+  }, [openId, words]);
 
   async function schedule(clip: Clip) {
     setBusy(clip.id);
@@ -258,7 +268,7 @@ export default function HubPage() {
 
       {open && (
         <HubClipDialog
-          clip={open}
+          clip={{ ...open, transcript_json: open.transcript_json ?? words[open.id] }}
           posts={(postsByClip.get(open.id) ?? []).filter((p) => p.status !== "failed")}
           position={Math.max(openIndex, 0) + 1}
           total={ordered.length || clips.length}
@@ -391,9 +401,11 @@ function HubClipDialog({
           </Link>
         </div>
         <p className="text-base text-ink leading-relaxed font-normal">
-          {clip.transcript_json && clip.transcript_json.length > 0
-            ? `“${clip.transcript_json.map((w) => w.word).join(" ")}”`
-            : "No speech saved yet. Open in Caption Studio to auto-transcribe with Whisper."}
+          {clip.transcript_json === undefined
+            ? "Loading what's said…"
+            : clip.transcript_json && clip.transcript_json.length > 0
+              ? `“${clip.transcript_json.map((w) => w.word).join(" ")}”`
+              : "No speech saved yet. Open in Caption Studio to auto-transcribe with Whisper."}
         </p>
       </div>
 

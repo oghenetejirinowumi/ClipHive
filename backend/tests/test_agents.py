@@ -127,6 +127,14 @@ def media(monkeypatch, tmp_path):
 
     monkeypatch.setattr(producer, "extract_clip_context", fake_extract)
     monkeypatch.setattr(producer, "apply_context_to_clip", fake_apply)
+    # The rest of packaging (AI pack, thumbnail) and finishing (caption burn) have their own
+    # tests; here they'd call real models or read another database.
+    from app.services.ai import ai_pack
+    from app.services.clip import thumbnail
+
+    monkeypatch.setattr(ai_pack, "auto_run_ai_pack", lambda clip, db: None)
+    monkeypatch.setattr(thumbnail, "make_for_clip", lambda clip: {})
+    monkeypatch.setattr(producer.settings, "finish_clips", False)
     return candidates
 
 
@@ -225,6 +233,37 @@ def test_producer_falls_back_when_agent_cuts_nothing(Session, media, monkeypatch
 
     assert len(producer.run_producer(job)) == 1
     assert any("Picking the best moments a different way" in t for _, t in event_titles(Session))
+
+
+def test_live_segment_with_nothing_worth_clipping_makes_no_clips(Session, media, monkeypatch):
+    """A break screen or menus: the agent looked and found nothing, so no fallback clips."""
+    client = FakeClient([{"tool_calls": [call("finish", {"summary": "Just a break screen."}, "1")]}])
+    monkeypatch.setattr(producer, "agent_client", lambda: (client, "fake", "fake:model"))
+    picked = []
+    monkeypatch.setattr(producer, "pick_highlights", lambda *a, **k: picked.append(1) or [Highlight(10, 40, 90)])
+    job = producer.ProducerJob(job_id=None, user_id=1, src=Path("/tmp/seg.mp4"), duration=600, count=3, clip_seconds=0, layout="blur",
+                               title="nick · live", source_ctx={"creator": "nick"}, brief={"origin": "live"}, stream_id=5, name="stream_5")
+
+    assert producer.run_producer(job) == []
+    assert not picked
+
+
+def test_live_segment_clips_belong_to_the_stream_in_broadcast_time(Session, media, monkeypatch):
+    client = FakeClient([
+        {"tool_calls": [call("list_candidates", {}, "1")]},
+        {"tool_calls": [call("cut_clip", {"candidate_id": 0, "start_s": 10, "end_s": 40, "reason": "he loses it"}, "2")]},
+        {"tool_calls": [call("finish", {"summary": "ok"}, "3")]},
+    ])
+    monkeypatch.setattr(producer, "agent_client", lambda: (client, "fake", "fake:model"))
+    job = producer.ProducerJob(job_id=None, user_id=1, src=Path("/tmp/seg.mp4"), duration=600, count=3, clip_seconds=0, layout="blur",
+                               title="nick · live", source_ctx={"creator": "nick"}, brief={"origin": "live"},
+                               stream_id=None, offset_s=1200.0, name="stream_5", first_number=4)
+
+    [clip_id] = producer.run_producer(job)
+    with Session() as db:
+        clip = db.get(Clip, clip_id)
+        assert clip.start_s >= 1200 and clip.end_s <= 1200 + 60  # broadcast time, at most Auto's 60 s
+        assert "stream_5_4_" in clip.raw_file_path
 
 
 # ---------- scout ----------

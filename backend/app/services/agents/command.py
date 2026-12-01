@@ -31,7 +31,7 @@ class CommandPlan(BaseModel):
     source_title: str | None = None
     streamer: str | None = None
     clip_count: int = Field(default=5, ge=1, le=10)
-    clip_seconds: int = Field(default=30, ge=10, le=90)
+    clip_seconds: int = Field(default=30, ge=10, le=180)
     mood: str | None = None
     platform: str = "tiktok"
     style: str | None = None
@@ -52,7 +52,7 @@ _TOOL = {
                 "url": {"type": "string"},
                 "streamer": {"type": "string", "description": "Channel name if they named one, else empty"},
                 "clip_count": {"type": "integer", "minimum": 1, "maximum": 10},
-                "clip_seconds": {"type": "integer", "minimum": 10, "maximum": 90},
+                "clip_seconds": {"type": "integer", "minimum": 10, "maximum": 180},
                 "mood": {"type": "string", "enum": [*MOODS, ""]},
                 "platform": {"type": "string", "enum": list(PLATFORMS)},
                 "style": {"type": "string", "enum": [*STYLES, ""], "description": "Caption style if they asked: Punch (bold, hype), Clean (simple), Neon (playful)"},
@@ -71,13 +71,15 @@ def _heuristic(text: str) -> dict:
     count = re.search(r"\b(\d{1,2})" + noun, t)
     words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
     word_count = next((n for w, n in words.items() if re.search(rf"\b{w}" + noun, t)), None)
-    secs = re.search(r"\b(\d{2})\s*(?:s|sec|secs|seconds)\b", t)
+    secs = re.search(r"\b(\d{2,3})\s*(?:s|sec|secs|seconds)\b", t)
+    # "2-3 min clips", "3 minute clips": the top of the range, as clip_seconds.
+    mins = re.search(r"\b[1-3](?:\s*(?:-|to)\s*([1-3]))?\s*(?:m|min|mins|minutes?)\b", t)
     platform = "youtube" if ("short" in t or "youtube" in t) else "instagram" if ("reel" in t or "instagram" in t) else "tiktok"
     return {
         "source": "url" if url else "latest_stream",
         "url": url.group(0) if url else None,
         "clip_count": int(count.group(1)) if count else (word_count or 5),
-        "clip_seconds": int(secs.group(1)) if secs else 30,
+        "clip_seconds": int(secs.group(1)) if secs else 60 * int(mins.group(1) or mins.group(0)[0]) if mins else 30,
         "mood": next((m for m in MOODS if m in t), None),
         "platform": platform,
         "style": next((s for s in STYLES if s.lower() in t), None),
@@ -140,7 +142,7 @@ def parse_command(user_id: int, text: str) -> CommandPlan:
     plan = CommandPlan(
         text=text,
         clip_count=max(1, min(10, int(data.get("clip_count") or 5))),
-        clip_seconds=max(10, min(90, int(data.get("clip_seconds") or 30))),
+        clip_seconds=max(10, min(180, int(data.get("clip_seconds") or 30))),
         mood=(data.get("mood") or None),
         platform=data.get("platform") if data.get("platform") in PLATFORMS else "tiktok",
         style=data.get("style") if data.get("style") in STYLES else None,

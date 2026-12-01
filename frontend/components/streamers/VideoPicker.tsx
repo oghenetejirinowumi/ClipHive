@@ -5,7 +5,7 @@ import { Button, Icon, Notice, Segmented } from "@/components/ui";
 import { timeAgo } from "@/lib/agents";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { formatTime } from "@/lib/imports";
+import { CLIP_LENGTHS, formatTime, type ClipLength } from "@/lib/imports";
 import type { Platform } from "./ChannelSearch";
 
 /** GET /api/streamers/{id}/videos */
@@ -21,7 +21,6 @@ type ChannelVideo = {
 type Tab = "streams" | "videos";
 
 const COUNTS = [3, 5, 8] as const;
-const LENGTHS = [15, 30, 60] as const;
 
 type Props = {
   streamer: { id: number; platform: Platform; username: string };
@@ -40,7 +39,7 @@ export function VideoPicker({ streamer, onClipped, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<ChannelVideo | null>(null);
   const [count, setCount] = useState<string>("5");
-  const [seconds, setSeconds] = useState<string>("30");
+  const [seconds, setSeconds] = useState<ClipLength>("0");
   const [submitting, setSubmitting] = useState(false);
   const youtube = streamer.platform === "youtube";
   const triedVideos = useRef(false);
@@ -173,7 +172,7 @@ export function VideoPicker({ streamer, onClipped, onClose }: Props) {
             </div>
             <div className="space-y-1">
               <p className="text-meta font-medium text-ink-muted">Length</p>
-              <Segmented label="Clip length" compact value={seconds} onChange={setSeconds} options={LENGTHS.map((n) => ({ value: String(n), label: `${n}s` }))} />
+              <Segmented label="Clip length" compact value={seconds} onChange={setSeconds} options={[...CLIP_LENGTHS]} />
             </div>
           </div>
           <Button loading={submitting} onClick={clip}>

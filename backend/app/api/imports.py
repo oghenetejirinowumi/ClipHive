@@ -53,7 +53,7 @@ def import_upload(
     db: DbSession,
     file: UploadFile = File(...),
     clip_count: int = Form(5, ge=1, le=30),
-    clip_seconds: int = Form(30, ge=10, le=90),
+    clip_seconds: int = Form(0, ge=0, le=180),  # 0 = Auto
     layout: str = Form("blur", pattern="^(fill|blur)$"),
 ) -> ImportJob:
     name = file.filename or "video.mp4"
@@ -121,7 +121,7 @@ def more_clips(job_id: int, body: MoreClipsRequest, user: Owner, db: DbSession) 
         raise HTTPException(status.HTTP_410_GONE, "This project's audio is no longer on disk, so it can't find new moments.")
     existing = db.query(Clip).filter(Clip.id.in_(job.clip_ids or [])).count()
     job.clip_count = existing + body.count
-    if body.clip_seconds:
+    if body.clip_seconds is not None:
         job.clip_seconds = body.clip_seconds
     job.status, job.error, job.progress, job.detail = ImportStatus.QUEUED, None, 37, f"Finding {body.count} new moments"
     db.commit()
